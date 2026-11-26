@@ -125,6 +125,7 @@ async function getText(
   const res = await fetchImpl(url, {
     headers: cookie ? { ...headers, Cookie: cookie } : headers,
     redirect: 'follow',
+    signal: AbortSignal.timeout(12_000),
   });
   storeCookies(jar, res);
   if (!res.ok) return null;

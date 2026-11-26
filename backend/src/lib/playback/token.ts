@@ -4,7 +4,17 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 export const PLAYBACK_TOKEN_TTL_SEC = 18 * 3600;
 
 export type PlaybackToken =
-  | { typ: 'play'; ch: string; exp: number }
+  | {
+      typ: 'play';
+      ch: string;
+      exp: number;
+      /** Resolved media URL. Manifest requests play this and do not open the gateway again. */
+      u?: string;
+      k?: 'dash' | 'hls' | 'file';
+      r?: string;
+      o?: string;
+      d?: 'none' | 'clearkey' | 'widevine';
+    }
   | { typ: 'relay'; u: string; r?: string; o?: string; exp: number }
   | { typ: 'dash'; b: string; r?: string; o?: string; exp: number }
   | { typ: 'lic'; u: string; nv?: string; exp: number };

@@ -1,7 +1,9 @@
 import type { FastifyRequest } from 'fastify';
 import type { Env } from '../../config/env.js';
 import { resolvePlaybackSource, type ResolvedPlayback } from './resolve.js';
+import { alignClearKeyToMpd } from './rewrite.js';
 import { signPlaybackToken, tokenExpiry } from './token.js';
+import { mediaHeaders } from './upstream.js';
 
 export type PresentedPlayback = {
   stream_url: string;
@@ -19,6 +21,24 @@ export function publicBaseUrl(req: FastifyRequest, env: Env): string {
     ?.trim();
   const proto = forwardedProto || req.protocol || 'https';
   return `${proto}://${forwardedHost || 'localhost'}`;
+}
+
+/** Read the manifest kid once so the sealed key matches the stream ExoPlayer will open. */
+async function alignDashClearKey(resolved: ResolvedPlayback, clearKey: string): Promise<string> {
+  try {
+    const res = await fetch(resolved.mediaUrl, {
+      headers: mediaHeaders(resolved.referer, resolved.origin),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return clearKey;
+    }
+    return alignClearKeyToMpd(await res.text(), clearKey);
+  } catch {
+    return clearKey;
+  }
 }
 
 function extFor(kind: ResolvedPlayback['kind']): string {
@@ -42,8 +62,21 @@ export async function presentChannelPlayback(input: {
     clearKey: input.clearKey,
   });
   if (!resolved) return null;
+  let clearKey = resolved.drm === 'clearkey' ? resolved.clearKey : '';
+  if (resolved.kind === 'dash' && clearKey) {
+    clearKey = await alignDashClearKey(resolved, clearKey);
+  }
   const exp = tokenExpiry();
-  const play = signPlaybackToken(input.secret, { typ: 'play', ch: input.channelId, exp });
+  const play = signPlaybackToken(input.secret, {
+    typ: 'play',
+    ch: input.channelId,
+    exp,
+    u: resolved.mediaUrl,
+    k: resolved.kind,
+    r: resolved.referer || undefined,
+    o: resolved.origin || undefined,
+    d: resolved.drm,
+  });
   const ext = extFor(resolved.kind);
   const ck = resolved.drm === 'clearkey' ? '&ck=1' : '';
   const id = encodeURIComponent(input.channelId);
@@ -59,7 +92,7 @@ export async function presentChannelPlayback(input: {
   return {
     stream_url: `${input.baseUrl}/api/channels/${id}/play.${ext}?e=${play}${ck}`,
     drm: resolved.drm,
-    drm_clear_key: resolved.drm === 'clearkey' ? resolved.clearKey : '',
+    drm_clear_key: clearKey,
     license_url: licenseUrl,
   };
 }

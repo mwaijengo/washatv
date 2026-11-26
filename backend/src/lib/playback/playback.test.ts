@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { presentChannelPlayback } from './present.js';
 import { resolvePlaybackSource } from './resolve.js';
-import { rewriteHls, rewriteMpd } from './rewrite.js';
+import { alignClearKeyToMpd, rewriteHls, rewriteMpd } from './rewrite.js';
 import { signPlaybackToken, verifyPlaybackToken } from './token.js';
 
 const secret = 'test-playback-secret-0123456789abcdef';
@@ -80,5 +80,20 @@ assert.match(presented?.stream_url ?? '', /\/api\/channels\/CH-prem\/play\.mpd\?
 assert.equal(presented?.drm, 'clearkey');
 assert.equal(presented?.drm_clear_key, 'kid:key');
 assert.equal(presented?.stream_url.includes('cdn.test'), false);
+
+assert.equal(
+  alignClearKeyToMpd(
+    '<ContentProtection cenc:default_KID="c31df160-0afc-3379-9eca-c543331803f2"/>',
+    '00112233445566778899aabbccddeeff',
+  ),
+  'c31df160-0afc-3379-9eca-c543331803f2:00112233445566778899aabbccddeeff',
+);
+assert.equal(
+  alignClearKeyToMpd(
+    '<ContentProtection cenc:default_KID="c31df160-0afc-3379-9eca-c543331803f2"/>',
+    'c31df160-0afc-3379-9eca-c543331803f2:aabb',
+  ),
+  'c31df160-0afc-3379-9eca-c543331803f2:aabb',
+);
 
 console.log('playback tests ok');

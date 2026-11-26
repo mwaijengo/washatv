@@ -69,6 +69,19 @@ export async function registerPlaybackProxyRoutes(
   async function openResolved(id: string, tokenRaw: string): Promise<ResolvedPlayback | null> {
     const token = verifyPlaybackToken(secret, tokenRaw);
     if (!token || token.typ !== 'play' || token.ch !== id) return null;
+    if (token.u && (token.k === 'dash' || token.k === 'hls' || token.k === 'file')) {
+      const drm = token.d === 'clearkey' || token.d === 'widevine' ? token.d : 'none';
+      return {
+        mediaUrl: token.u,
+        kind: token.k,
+        drm,
+        clearKey: '',
+        licenseUrl: '',
+        nvAuth: '',
+        referer: token.r ?? '',
+        origin: token.o ?? '',
+      };
+    }
     const channel = await loadChannel(pool, id);
     if (!channel?.stream_url.trim()) return null;
     return resolvePlaybackSource({
@@ -226,15 +239,10 @@ export async function registerPlaybackProxyRoutes(
       const base = publicBaseUrl(req, env);
       reply.header('Cache-Control', 'no-store');
       if (kind === 'dash') {
-        const dash = signPlaybackToken(secret, {
-          typ: 'dash',
-          b: directoryOf(resolved.mediaUrl),
-          r: resolved.referer || undefined,
-          o: resolved.origin || undefined,
-          exp: tokenExpiry(),
-        });
+        // Relative segments stay on the CDN directory. Proxying every live
+        // chunk through this API keeps ExoPlayer in BUFFERING.
         const rewritten = rewriteMpd(text, {
-          baseUrl: `${base}/api/playback/dash/${dash}/`,
+          baseUrl: directoryOf(resolved.mediaUrl),
           relay: (absolute) => relayLink(base, secret, absolute, resolved),
           drm: resolved.drm,
           maxHeight: heightCap(resolved.drm),

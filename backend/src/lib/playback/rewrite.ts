@@ -95,6 +95,23 @@ export function rewriteHls(playlist: string, playlistUrl: string, relay: (absolu
     .join('\n');
 }
 
+/**
+ * Pair a bare content key with the manifest's `default_KID`.
+ * A key whose kid does not match makes ExoPlayer wait forever instead of failing.
+ */
+export function alignClearKeyToMpd(xml: string, clearKey: string): string {
+  const kid = /default_KID=["']([0-9a-fA-F-]{32,36})["']/i.exec(xml)?.[1];
+  const raw = clearKey.trim();
+  if (!kid || !raw || raw.startsWith('{') || raw.startsWith('[') || raw.includes(';') || raw.includes('|')) {
+    return raw;
+  }
+  const compact = kid.replace(/-/g, '').toLowerCase();
+  if (raw.toLowerCase().replace(/-/g, '').includes(compact)) return raw;
+  const material = raw.includes(':') ? raw.slice(raw.indexOf(':') + 1).trim() : raw;
+  if (!material) return raw;
+  return `${kid}:${material}`;
+}
+
 export function directoryOf(url: string): string {
   const u = new URL(url);
   const path = u.pathname.endsWith('/') ? u.pathname : u.pathname.replace(/[^/]*$/, '');
