@@ -203,7 +203,7 @@ class OrizonPlayerFactory(private val context: Context) {
         val retries = DefaultLoadErrorHandlingPolicy(LOAD_ERROR_RETRY_COUNT)
         return when (format) {
             Format.DASH -> DashMediaSource.Factory(dataSource)
-                .setFallbackTargetLiveOffsetMs(30_000)
+                .setFallbackTargetLiveOffsetMs(DASH_LIVE_TARGET_OFFSET_MS)
                 .setLoadErrorHandlingPolicy(retries)
             Format.HLS -> HlsMediaSource.Factory(dataSource)
                 .setAllowChunklessPreparation(true)
@@ -228,14 +228,19 @@ class OrizonPlayerFactory(private val context: Context) {
                     Format.PROGRESSIVE, Format.GATEWAY -> null
                 },
             )
-        if (format == Format.HLS) {
+        if (format == Format.HLS || format == Format.DASH) {
+            // Keep speed at 1x. Catching the live edge by speeding up is what
+            // makes the sound scratch and the picture pause.
+            val target = if (format == Format.HLS) HLS_LIVE_TARGET_OFFSET_MS else DASH_LIVE_TARGET_OFFSET_MS
+            val min = if (format == Format.HLS) HLS_LIVE_MIN_OFFSET_MS else DASH_LIVE_MIN_OFFSET_MS
+            val max = if (format == Format.HLS) HLS_LIVE_MAX_OFFSET_MS else DASH_LIVE_MAX_OFFSET_MS
             builder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(HLS_LIVE_TARGET_OFFSET_MS)
-                    .setMinOffsetMs(HLS_LIVE_MIN_OFFSET_MS)
-                    .setMaxOffsetMs(HLS_LIVE_MAX_OFFSET_MS)
-                    .setMinPlaybackSpeed(HLS_LIVE_MIN_PLAYBACK_SPEED)
-                    .setMaxPlaybackSpeed(HLS_LIVE_MAX_PLAYBACK_SPEED)
+                    .setTargetOffsetMs(target)
+                    .setMinOffsetMs(min)
+                    .setMaxOffsetMs(max)
+                    .setMinPlaybackSpeed(1f)
+                    .setMaxPlaybackSpeed(1f)
                     .build(),
             )
         }
@@ -379,18 +384,19 @@ class OrizonPlayerFactory(private val context: Context) {
 
     companion object {
         private const val TAG = "OrizonPlayerFactory"
-        private const val MIN_BUFFER_MS = 10_000
-        private const val MAX_BUFFER_MS = 40_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 1_800
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_500
+        private const val MIN_BUFFER_MS = 20_000
+        private const val MAX_BUFFER_MS = 50_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 8_000
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 12_000
         private const val BACK_BUFFER_MS = 0
         // Short live window. A far target sits on the oldest segment, and the next
         // playlist update drops it, which ExoPlayer reports as a playlist reset.
-        private const val HLS_LIVE_TARGET_OFFSET_MS = 4_000L
-        private const val HLS_LIVE_MIN_OFFSET_MS = 1_000L
-        private const val HLS_LIVE_MAX_OFFSET_MS = 8_000L
-        private const val HLS_LIVE_MIN_PLAYBACK_SPEED = 1f
-        private const val HLS_LIVE_MAX_PLAYBACK_SPEED = 1.05f
+        private const val HLS_LIVE_TARGET_OFFSET_MS = 8_000L
+        private const val HLS_LIVE_MIN_OFFSET_MS = 4_000L
+        private const val HLS_LIVE_MAX_OFFSET_MS = 20_000L
+        private const val DASH_LIVE_TARGET_OFFSET_MS = 20_000L
+        private const val DASH_LIVE_MIN_OFFSET_MS = 12_000L
+        private const val DASH_LIVE_MAX_OFFSET_MS = 35_000L
         private const val LOAD_ERROR_RETRY_COUNT = 3
     }
 }

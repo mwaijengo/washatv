@@ -35,6 +35,13 @@ assert.match(rewritten, /<BaseURL>https:\/\/api\.test\/api\/playback\/dash\/tok\
 assert.match(rewritten, /media="seg_\$Number\$\.m4s"/);
 assert.match(rewritten, /initialization="https:\/\/api\.test\/relay\?u=/);
 
+const live = rewriteMpd(
+  '<MPD type="dynamic" minimumUpdatePeriod="PT2S"><Period></Period></MPD>',
+  { baseUrl: 'https://cdn.test/dash/', relay: (url) => url, drm: 'none', maxHeight: 10_000 },
+);
+assert.match(live, /suggestedPresentationDelay="PT20S"/);
+assert.match(live, /minimumUpdatePeriod="PT10S"/);
+
 const hls = rewriteHls(
   '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://cdn.test/a.m3u8\n',
   'https://cdn.test/master.m3u8',
