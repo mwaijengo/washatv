@@ -182,7 +182,7 @@ class MainActivity : FlutterActivity() {
                             )
                             intent.putExtra(
                                 "videoZoomMode",
-                                args["videoZoomMode"]?.toString().orEmpty().ifEmpty { "zoom" },
+                                args["videoZoomMode"]?.toString().orEmpty().ifEmpty { "fit" },
                             )
                             nativeOpenResult = result
                             @Suppress("DEPRECATION")
@@ -206,7 +206,7 @@ class MainActivity : FlutterActivity() {
                         val dataSaver = args["dataSaver"] == true ||
                             args["dataSaver"]?.toString()?.equals("true", ignoreCase = true) == true
                         val defaultQuality = args["defaultQuality"]?.toString().orEmpty()
-                        val videoZoomMode = args["videoZoomMode"]?.toString().orEmpty().ifEmpty { "zoom" }
+                        val videoZoomMode = args["videoZoomMode"]?.toString().orEmpty().ifEmpty { "fit" }
                         PlaybackPreferences.update(
                             dataSaver = dataSaver,
                             defaultQuality = defaultQuality,

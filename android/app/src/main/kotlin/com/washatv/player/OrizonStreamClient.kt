@@ -13,7 +13,7 @@ object OrizonStreamClient {
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
     private const val CONNECT_TIMEOUT_SEC = 15L
-    private const val READ_TIMEOUT_SEC = 15L
+    private const val READ_TIMEOUT_SEC = 120L
     private const val WRITE_TIMEOUT_SEC = 15L
 
     val okHttpClient: OkHttpClient by lazy {
@@ -25,7 +25,22 @@ object OrizonStreamClient {
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
-                HlsPlaylistStitcher.maybeRewrite(chain.proceed(chain.request()))
+                val request = chain.request()
+                val response = chain.proceed(request)
+                val ua = request.header("User-Agent").orEmpty()
+                val fetched = if (response.code == 403 &&
+                    ua == PlaybackHttpHeaders.EXO_PLAYER_USER_AGENT
+                ) {
+                    response.close()
+                    chain.proceed(
+                        request.newBuilder()
+                            .header("User-Agent", USER_AGENT)
+                            .build(),
+                    )
+                } else {
+                    response
+                }
+                HlsPlaylistStitcher.maybeRewrite(fetched)
             }
             .build()
     }

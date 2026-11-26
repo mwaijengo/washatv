@@ -21,4 +21,21 @@
         android:background="@android:color/black"
         android:visibility="gone" />
 
+    <TextView
+        android:id="@+id/zoom_fab"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="16dp"
+        android:background="@drawable/zoom_fab_bg"
+        android:elevation="8dp"
+        android:fontFamily="sans-serif-medium"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="12dp"
+        android:text="@string/zoom_mode_fit"
+        android:textColor="@android:color/white"
+        android:textSize="14sp"
+        android:clickable="true"
+        android:focusable="true" />
+
 </FrameLayout>

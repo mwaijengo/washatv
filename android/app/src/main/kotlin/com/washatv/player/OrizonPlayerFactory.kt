@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.washatv.safeUrlForLogs
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -50,9 +51,19 @@ class OrizonPlayerFactory(private val context: Context) {
             .build()
 
         val maxVideoHeight = preferences.maxVideoHeight()
+        val audioLang = preferredAudioLanguage.ifBlank { "sw" }.lowercase()
+        // Prefer requested lang, then common Azam/Swahili/English tags so we never end up
+        // with video-only when the preferred code does not match the MPD exactly.
+        val audioPrefs = when {
+            audioLang == "sw" || audioLang.startsWith("sw") ->
+                arrayOf("sw", "swa", "en", "eng")
+            audioLang == "en" || audioLang.startsWith("en") ->
+                arrayOf("en", "eng", "sw", "swa")
+            else -> arrayOf(audioLang, "sw", "swa", "en", "eng")
+        }
         val trackSelector = DefaultTrackSelector(context)
         trackSelector.parameters = trackSelector.buildUponParameters()
-            .setPreferredAudioLanguage(preferredAudioLanguage.ifBlank { "sw" })
+            .setPreferredAudioLanguages(*audioPrefs)
             .setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight)
             .setForceHighestSupportedBitrate(false)
             .setTunnelingEnabled(false)
@@ -63,10 +74,16 @@ class OrizonPlayerFactory(private val context: Context) {
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         }
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         return ExoPlayer.Builder(context)
             .setRenderersFactory(renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(10_000)
@@ -75,6 +92,7 @@ class OrizonPlayerFactory(private val context: Context) {
             .apply {
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
                 repeatMode = Player.REPEAT_MODE_OFF
+                volume = 1f
                 playWhenReady = true
             }
     }
@@ -86,17 +104,20 @@ class OrizonPlayerFactory(private val context: Context) {
         if (format == Format.GATEWAY) {
             throw IllegalArgumentException("Gateway URL must use WebView")
         }
-        Log.i(TAG, "play format=$format url=${safeUrlForLogs(url)}")
+        val keyCount = session.drmData.keys?.size ?: 0
+        Log.i(TAG, "drm=${session.drmType} keys=$keyCount format=$format url=${safeUrlForLogs(url)}")
+        applyDrmHeightCap(player, session)
         if (format == Format.HLS) {
             HlsPlaylistStitcher.reset()
         }
-        val headers = buildHeaders(session)
-        val dataSource = OrizonStreamClient.dataSourceFactory(headers)
-        val mediaItem = buildMediaItem(session, format, headers)
+        val mediaHeaders = buildMediaHeaders(session)
+        val licenseHeaders = buildLicenseHeaders(session)
+        val dataSource = OrizonStreamClient.dataSourceFactory(mediaHeaders)
+        val mediaItem = buildMediaItem(session, format, licenseHeaders)
         val factory = mediaSourceFactory(format, dataSource)
         if (session.drmType != DrmType.NONE) {
             try {
-                val drm = createDrmSessionManager(session, headers)
+                val drm = createDrmSessionManager(session, licenseHeaders)
                 factory.setDrmSessionManagerProvider { drm }
             } catch (e: Exception) {
                 if (format != Format.HLS) throw e
@@ -111,6 +132,8 @@ class OrizonPlayerFactory(private val context: Context) {
     fun classify(url: String): Format {
         val trimmed = url.trim()
         val noQuery = trimmed.substringBefore('?').substringBefore('#')
+        if (noQuery.endsWith("stream.php", ignoreCase = true)) return Format.HLS
+        if (noQuery.endsWith("manifest.php", ignoreCase = true)) return Format.DASH
         if (noQuery.endsWith(".mpd", ignoreCase = true)) return Format.DASH
         if (noQuery.endsWith(".m3u8", ignoreCase = true) ||
             noQuery.endsWith(".m3u", ignoreCase = true)
@@ -153,9 +176,11 @@ class OrizonPlayerFactory(private val context: Context) {
     fun lockedFormat(url: String): Format? {
         val path = url.trim().substringBefore('?').substringBefore('#')
         return when {
-            path.endsWith(".m3u8", ignoreCase = true) ||
+            path.endsWith("stream.php", ignoreCase = true) ||
+                path.endsWith(".m3u8", ignoreCase = true) ||
                 path.endsWith(".m3u", ignoreCase = true) -> Format.HLS
-            path.endsWith(".mpd", ignoreCase = true) -> Format.DASH
+            path.endsWith("manifest.php", ignoreCase = true) ||
+                path.endsWith(".mpd", ignoreCase = true) -> Format.DASH
             path.endsWith(".mp4", ignoreCase = true) ||
                 path.endsWith(".m4v", ignoreCase = true) ||
                 path.endsWith(".webm", ignoreCase = true) ||
@@ -229,17 +254,18 @@ class OrizonPlayerFactory(private val context: Context) {
                 MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
                     .setLicenseUri(session.licenseUrl.takeIf { it.isNotBlank() })
                     .setLicenseRequestHeaders(headers)
-                    .setMultiSession(false)
+                    // Multi-session: DASH often uses separate keys for audio/video.
+                    .setMultiSession(true)
                     .build()
             DrmType.PLAYREADY ->
                 MediaItem.DrmConfiguration.Builder(C.PLAYREADY_UUID)
                     .setLicenseUri(session.licenseUrl.takeIf { it.isNotBlank() })
                     .setLicenseRequestHeaders(headers)
-                    .setMultiSession(false)
+                    .setMultiSession(true)
                     .build()
             DrmType.CLEARKEY ->
                 MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID)
-                    .setMultiSession(false)
+                    .setMultiSession(true)
                     .build()
             DrmType.NONE ->
                 MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID).build()
@@ -254,6 +280,7 @@ class OrizonPlayerFactory(private val context: Context) {
             DrmType.WIDEVINE, DrmType.WIDEVINE_L1, DrmType.WIDEVINE_L3 ->
                 DefaultDrmSessionManager.Builder()
                     .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                    .setMultiSession(true)
                     .setPlayClearSamplesWithoutKeys(true)
                     .build(
                         HttpMediaDrmCallback(
@@ -264,6 +291,7 @@ class OrizonPlayerFactory(private val context: Context) {
             DrmType.PLAYREADY ->
                 DefaultDrmSessionManager.Builder()
                     .setUuidAndExoMediaDrmProvider(C.PLAYREADY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                    .setMultiSession(true)
                     .setPlayClearSamplesWithoutKeys(true)
                     .build(
                         HttpMediaDrmCallback(
@@ -274,6 +302,7 @@ class OrizonPlayerFactory(private val context: Context) {
             DrmType.CLEARKEY ->
                 DefaultDrmSessionManager.Builder()
                     .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                    .setMultiSession(true)
                     .setPlayClearSamplesWithoutKeys(true)
                     .build(LocalMediaDrmCallback(buildClearKeyJson(session)))
             DrmType.NONE ->
@@ -302,18 +331,50 @@ class OrizonPlayerFactory(private val context: Context) {
             .toByteArray(Charsets.UTF_8)
     }
 
-    private fun buildHeaders(session: StreamSession): Map<String, String> {
+    private fun applyDrmHeightCap(player: ExoPlayer, session: StreamSession) {
+        val selector = player.trackSelector as? DefaultTrackSelector ?: return
+        val userCap = PlaybackPreferences.current().maxVideoHeight()
+        val drmCap = when (session.drmType) {
+            // Widevine secure decode often stays black above 480p. ClearKey is safe at 720p.
+            DrmType.WIDEVINE, DrmType.WIDEVINE_L1, DrmType.WIDEVINE_L3 -> 480
+            DrmType.CLEARKEY -> 720
+            else -> Int.MAX_VALUE
+        }
+        val cap = minOf(userCap, drmCap)
+        selector.parameters = selector.parameters
+            .buildUpon()
+            .setMaxVideoSize(Int.MAX_VALUE, cap)
+            .build()
+    }
+
+    /** Playlist and segment GETs. Never includes license-only `nv-authorizations`. */
+    private fun buildMediaHeaders(session: StreamSession): Map<String, String> {
         val sessionHeaders = LinkedHashMap<String, String>()
-        session.drmData.headers?.let { sessionHeaders.putAll(it) }
-        sessionHeaders.putAll(session.headers)
+        session.headers.forEach { (key, value) ->
+            if (!key.equals("nv-authorizations", ignoreCase = true)) {
+                sessionHeaders[key] = value
+            }
+        }
         val headers = PlaybackHttpHeaders.merge(sessionHeaders, session.mpdUrl)
-        if (session.token.isNotEmpty() &&
+        if (!PlaybackHttpHeaders.isApiPlayUrl(session.mpdUrl) &&
+            session.token.isNotEmpty() &&
             headers.keys.none { it.equals("Authorization", ignoreCase = true) }
         ) {
             headers["Authorization"] = "Bearer ${session.token}"
         }
         Log.i(TAG, "request headers keys=${headers.keys.sorted()}")
         return headers
+    }
+
+    /** Widevine license POST only. The media CDN must not see this header. */
+    private fun buildLicenseHeaders(session: StreamSession): Map<String, String> {
+        val value = (session.drmData.headers.orEmpty() + session.headers).entries
+            .firstOrNull { it.key.equals("nv-authorizations", ignoreCase = true) }
+            ?.value
+            ?.trim()
+            .orEmpty()
+        if (value.isEmpty()) return emptyMap()
+        return mapOf("nv-authorizations" to value)
     }
 
     companion object {

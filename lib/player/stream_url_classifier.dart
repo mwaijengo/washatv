@@ -24,6 +24,8 @@ class StreamUrlClassifier {
   static bool needsWebPlayer(String url) {
     final u = url.trim();
     if (u.isEmpty) return false;
+    final path = u.split('?').first.split('#').first;
+    if (path.endsWith('stream.php') || path.endsWith('manifest.php')) return false;
     final hasDirect = hasObviousM3u8(u) || hasObviousMpd(u) || hasObviousTs(u);
     return (isPhpLikeUrl(u) || isLikelyGatewayUrl(u)) && !hasDirect;
   }

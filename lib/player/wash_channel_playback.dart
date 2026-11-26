@@ -12,11 +12,16 @@ export 'playback_helpers.dart';
 
 Map<String, dynamic> channelDataFor(Channel channel) {
   final ck = channel.drmClearKey?.trim() ?? '';
+  final license = channel.licenseUrl?.trim() ?? '';
   return {
     'streamUrl': channel.streamUrl,
     'stream_url': channel.streamUrl,
     'drmType': _drmLabel(channel.drm),
     'drm_type': _drmLabel(channel.drm),
+    if (license.isNotEmpty) ...{
+      'licenseUrl': license,
+      'license_url': license,
+    },
     if (ck.isNotEmpty) ...{
       'drmClearKey': ck,
       'drm_clear_key': ck,

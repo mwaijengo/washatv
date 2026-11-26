@@ -5,10 +5,33 @@ import 'package:washa/player/flutter_playback_mode.dart';
 import 'package:washa/player/playback_http_headers.dart';
 import 'package:washa/player/stream_url_classifier.dart';
 import 'package:washa/player/stream_url_utils.dart';
+import 'package:washa/models/channel_playback.dart';
 import 'package:washa/player/wash_channel_playback.dart';
 
 void main() {
   group('StreamUrlUtils', () {
+    test('stream.php is hls and manifest.php is dash', () {
+      const hls = 'https://host.example/v4/stream.php?channel=1&package=com.washatv';
+      const dash = 'https://host.example/manifest.php?id=2';
+      expect(isGatewayUrl(hls), isFalse);
+      expect(useWebViewForUrl(hls), isFalse);
+      expect(detectStreamFormat(hls), StreamFormat.hls);
+      expect(isGatewayUrl(dash), isFalse);
+      expect(detectStreamFormat(dash), StreamFormat.dash);
+      expect(StreamUrlClassifier.needsWebPlayer(hls), isFalse);
+    });
+
+    test('playback stream reads streamUrl and prefers clearkey keys', () {
+      final stream = PlaybackStream.fromJson({
+        'streamUrl': 'https://api.example/api/channels/3/play.mpd',
+        'drmType': 'WIDEVINE',
+        'drmClearKey': 'kid:key',
+      });
+      expect(stream.url, contains('play.mpd'));
+      expect(stream.drmType, 'CLEARKEY');
+      expect(stream.drmClearKey, 'kid:key');
+    });
+
     test('detects php gateways', () {
       expect(isGatewayUrl('https://cdn.example.com/play.php?id=1'), isTrue);
       expect(useWebViewForUrl('https://cdn.example.com/play.php/stream'), isTrue);
@@ -146,6 +169,40 @@ void main() {
         {'Referer': 'https://allowed.example/'},
       );
       expect(headers['Referer'], 'https://allowed.example/');
+    });
+
+    test('proxied play urls keep only the ExoPlayer user agent', () {
+      const url = 'https://api.example/api/channels/134/play.mpd?ck=1';
+      final headers = mergePlaybackHeaders(url, {
+        'User-Agent': 'Mozilla/5.0',
+        'Origin': 'https://api.example',
+        'Referer': 'https://api.example/',
+        'X-Requested-With': 'com.washatv',
+        'nv-authorizations': 'secret',
+      });
+      expect(headers['User-Agent'], exoPlayerUserAgent);
+      expect(headers.containsKey('Origin'), isFalse);
+      expect(headers.containsKey('Referer'), isFalse);
+      expect(headers.containsKey('X-Requested-With'), isFalse);
+      expect(headers.containsKey('nv-authorizations'), isFalse);
+    });
+
+    test('clear keys win over a stale widevine label', () {
+      final drm = normalizedDrmType(
+        {'drmType': 'WIDEVINE', 'licenseUrl': 'https://license.example/wv'},
+        '00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100',
+        'https://api.example/api/channels/9/play.mpd?ck=1',
+      );
+      expect(drm, 'CLEARKEY');
+    });
+
+    test('embed pages do not get app drm', () {
+      final drm = normalizedDrmType(
+        {'drmType': 'WIDEVINE'},
+        'kid:key',
+        'https://gate.example/embed.php?app=1&key=2',
+      );
+      expect(drm, 'NONE');
     });
 
     test('tokenized cdn urls are detected', () {

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
+import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
@@ -109,6 +109,7 @@ class SecurePlaybackClient {
         'deviceId': deviceId,
       });
     } on PlatformException catch (e) {
+      debugPrint('WashaPlayback signSession failed code=${e.code} message=${e.message}');
       throw PlaybackAccessException(
         e.code == 'untrusted_device' ? PlaybackDenial.untrustedDevice : PlaybackDenial.unsupportedPlatform,
       );
@@ -196,10 +197,12 @@ class SecurePlaybackClient {
       final url = data['stream_url']?.toString().trim() ?? '';
       if (url.isEmpty) throw const PlaybackAccessException(PlaybackDenial.unavailable);
       final key = data['drm_clear_key']?.toString().trim() ?? '';
+      final license = data['license_url']?.toString().trim() ?? '';
       return channel.withResolvedStream(
         streamUrl: url,
         drm: parseChannelDrm(data['drm']),
         drmClearKey: key.isEmpty ? null : key,
+        licenseUrl: license.isEmpty ? null : license,
       );
     }
     throw const PlaybackAccessException(PlaybackDenial.network);
@@ -211,6 +214,7 @@ class SecurePlaybackClient {
     try {
       error = (jsonDecode(res.body) as Map)['error']?.toString() ?? '';
     } catch (_) {}
+    debugPrint('WashaPlayback denied status=${res.statusCode} error=$error');
     throw PlaybackAccessException(switch (res.statusCode) {
       402 => PlaybackDenial.premiumRequired,
       404 => PlaybackDenial.unavailable,

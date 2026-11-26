@@ -75,6 +75,12 @@ const envSchema = z.object({
   REMINDER_AUTO_ENABLED: boolFromEnv.default('true'),
   /** "Soon" = this many days before the subscription ends. */
   REMINDER_DAYS: z.coerce.number().int().min(1).max(30).default(3),
+
+  /**
+   * Public origin of this API, no trailing slash. Playback URLs are built from it.
+   * When empty, the request host is used (works behind Railway's proxy).
+   */
+  PUBLIC_BASE_URL: z.string().default(''),
 });
 
 /** Admin sessions never outlive 24 hours, whatever ADMIN_SESSION_TTL_SECONDS says. */

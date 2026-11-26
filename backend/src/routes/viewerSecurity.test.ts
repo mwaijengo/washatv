@@ -117,7 +117,9 @@ assert.equal(free.res.statusCode, 200, free.res.body);
 const freeSession = free.res.json();
 const freePlay = await play(freeSession.token, 'CH-free');
 assert.equal(freePlay.statusCode, 200);
-assert.equal(open(freePlay.json().sealed, freeSession.session_id, 'WTV-FREE-11111111').stream_url, 'https://cdn.test/free.m3u8');
+const freeOpened = open(freePlay.json().sealed, freeSession.session_id, 'WTV-FREE-11111111');
+assert.match(freeOpened.stream_url, /\/api\/channels\/CH-free\/play\.m3u8\?e=/);
+assert.equal(freeOpened.stream_url.includes('cdn.test'), false);
 assert.equal(freePlay.body.includes('cdn.test'), false, 'stream URL must not appear in clear');
 assert.equal((await play(freeSession.token, 'CH-prem')).statusCode, 402);
 assert.equal((await play(freeSession.token, 'CH-missing')).statusCode, 404);
@@ -125,6 +127,8 @@ assert.equal((await play(freeSession.token, 'CH-missing')).statusCode, 404);
 // Premium viewer gets the DRM payload.
 const paid = (await openSession('WTV-PAID-22222222')).res.json();
 const paidPlay = open((await play(paid.token, 'CH-prem')).json().sealed, paid.session_id, 'WTV-PAID-22222222');
+assert.match(paidPlay.stream_url, /\/api\/channels\/CH-prem\/play\.mpd\?/);
+assert.equal(paidPlay.drm, 'clearkey');
 assert.equal(paidPlay.drm_clear_key, 'kid:key');
 
 // Replayed challenge, forged signature, foreign cert/package, blocked flags, suspended device.

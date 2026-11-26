@@ -1,0 +1,253 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Env } from '../config/env.js';
+import type { DbPool } from '../db/pool.js';
+import { publicBaseUrl } from '../lib/playback/present.js';
+import { resolvePlaybackSource, type ResolvedPlayback } from '../lib/playback/resolve.js';
+import { directoryOf, rewriteHls, rewriteMpd } from '../lib/playback/rewrite.js';
+import { signPlaybackToken, tokenExpiry, verifyPlaybackToken } from '../lib/playback/token.js';
+import { fetchUpstream, pipeUpstream } from '../lib/playback/upstream.js';
+
+type ChannelRow = {
+  id: string;
+  stream_url: string;
+  drm: string;
+  drm_clear_key: string;
+};
+
+function heightCap(drm: ResolvedPlayback['drm']): number {
+  if (drm === 'widevine') return 480;
+  if (drm === 'clearkey') return 720;
+  return 10_000;
+}
+
+async function loadChannel(pool: DbPool, id: string): Promise<ChannelRow | null> {
+  const ch = await pool.query(
+    `SELECT id, stream_url, drm, drm_clear_key
+     FROM channels WHERE id = $1 AND status = 'active' LIMIT 1`,
+    [id],
+  );
+  if (!ch.rowCount) return null;
+  return ch.rows[0] as ChannelRow;
+}
+
+function relayLink(base: string, secret: string, absolute: string, resolved: ResolvedPlayback): string {
+  const e = signPlaybackToken(secret, {
+    typ: 'relay',
+    u: absolute,
+    r: resolved.referer || undefined,
+    o: resolved.origin || undefined,
+    exp: tokenExpiry(),
+  });
+  return `${base}/api/playback/relay?e=${e}`;
+}
+
+async function sendUpstream(reply: FastifyReply, res: Response, contentType: string) {
+  if (!res.ok || !res.body) {
+    await res.body?.cancel().catch(() => undefined);
+    return reply.code(502).send({ error: 'upstream_unavailable' });
+  }
+  reply.header('Cache-Control', 'no-store');
+  reply.type(contentType);
+  const stream = pipeUpstream(res);
+  reply.raw.on('close', () => stream.destroy());
+  return reply.send(stream);
+}
+
+export async function registerPlaybackProxyRoutes(
+  app: FastifyInstance,
+  deps: { pool: DbPool; env: Env },
+) {
+  const { pool, env } = deps;
+  const secret = env.APP_SIGNING_SECRET;
+
+  if (!app.hasContentTypeParser('application/octet-stream')) {
+    app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => {
+      done(null, body);
+    });
+  }
+
+  async function openResolved(id: string, tokenRaw: string): Promise<ResolvedPlayback | null> {
+    const token = verifyPlaybackToken(secret, tokenRaw);
+    if (!token || token.typ !== 'play' || token.ch !== id) return null;
+    const channel = await loadChannel(pool, id);
+    if (!channel?.stream_url.trim()) return null;
+    return resolvePlaybackSource({
+      streamUrl: channel.stream_url,
+      drm: channel.drm,
+      clearKey: channel.drm_clear_key,
+    });
+  }
+
+  app.get<{ Params: { id: string }; Querystring: { e?: string } }>(
+    '/api/channels/:id/play.mpd',
+    async (req, reply) => {
+      const resolved = await openResolved(req.params.id, String(req.query.e ?? ''));
+      if (!resolved || resolved.kind !== 'dash') return reply.code(404).send({ error: 'stream_unavailable' });
+      return sendManifest(req, reply, resolved, 'dash');
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: { e?: string } }>(
+    '/api/channels/:id/play.m3u8',
+    async (req, reply) => {
+      const resolved = await openResolved(req.params.id, String(req.query.e ?? ''));
+      if (!resolved || resolved.kind !== 'hls') return reply.code(404).send({ error: 'stream_unavailable' });
+      return sendManifest(req, reply, resolved, 'hls');
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: { e?: string } }>(
+    '/api/channels/:id/play.mp4',
+    async (req, reply) => {
+      const resolved = await openResolved(req.params.id, String(req.query.e ?? ''));
+      if (!resolved || resolved.kind !== 'file') return reply.code(404).send({ error: 'stream_unavailable' });
+      try {
+        const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
+        return sendUpstream(reply, res, res.headers.get('content-type') || 'video/mp4');
+      } catch (err) {
+        req.log.warn({ err }, 'playback file');
+        return reply.code(502).send({ error: 'upstream_unavailable' });
+      }
+    },
+  );
+
+  app.get<{ Params: { id: string; file: string }; Querystring: { e?: string } }>(
+    '/api/channels/:id/:file',
+    async (req, reply) => {
+      if (!/\.(mp4|m4s|m4v|m4a|cmfv|cmfa|ts|aac)$/i.test(req.params.file)) {
+        return reply.code(404).send({ error: 'not_found' });
+      }
+      if (req.params.file.includes('..')) return reply.code(400).send({ error: 'bad_path' });
+      const resolved = await openResolved(req.params.id, String(req.query.e ?? ''));
+      if (!resolved) return reply.code(404).send({ error: 'stream_unavailable' });
+      const upstream = new URL(req.params.file, directoryOf(resolved.mediaUrl)).toString();
+      try {
+        const res = await fetchUpstream(upstream, resolved.referer, resolved.origin);
+        return sendUpstream(reply, res, res.headers.get('content-type') || 'application/octet-stream');
+      } catch (err) {
+        req.log.warn({ err }, 'playback segment');
+        return reply.code(502).send({ error: 'upstream_unavailable' });
+      }
+    },
+  );
+
+  app.get<{ Params: { token: string; '*': string } }>('/api/playback/dash/:token/*', async (req, reply) => {
+    const token = verifyPlaybackToken(secret, req.params.token);
+    if (!token || token.typ !== 'dash') return reply.code(404).send({ error: 'not_found' });
+    const rel = String(req.params['*'] ?? '');
+    if (!rel || rel.includes('..')) return reply.code(400).send({ error: 'bad_path' });
+    const upstream = new URL(rel, token.b.endsWith('/') ? token.b : `${token.b}/`).toString();
+    try {
+      const res = await fetchUpstream(upstream, token.r ?? '', token.o ?? '');
+      return sendUpstream(reply, res, res.headers.get('content-type') || 'application/octet-stream');
+    } catch (err) {
+      req.log.warn({ err }, 'playback dash');
+      return reply.code(502).send({ error: 'upstream_unavailable' });
+    }
+  });
+
+  app.get<{ Querystring: { e?: string } }>('/api/playback/relay', async (req, reply) => {
+    const token = verifyPlaybackToken(secret, String(req.query.e ?? ''));
+    if (!token || token.typ !== 'relay' || !/^https?:\/\//i.test(token.u)) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    try {
+      const res = await fetchUpstream(token.u, token.r ?? '', token.o ?? '');
+      const type = res.headers.get('content-type') ?? '';
+      if (token.u.includes('.m3u8') || type.includes('mpegurl')) {
+        const text = await res.text();
+        const base = publicBaseUrl(req, env);
+        const rewritten = rewriteHls(text, token.u, (absolute) =>
+          relayLink(base, secret, absolute, {
+            mediaUrl: token.u,
+            kind: 'hls',
+            drm: 'none',
+            clearKey: '',
+            licenseUrl: '',
+            nvAuth: '',
+            referer: token.r ?? '',
+            origin: token.o ?? '',
+          }),
+        );
+        reply.header('Cache-Control', 'no-store');
+        return reply.type('application/vnd.apple.mpegurl').send(rewritten);
+      }
+      return sendUpstream(reply, res, type || 'application/octet-stream');
+    } catch (err) {
+      req.log.warn({ err }, 'playback relay');
+      return reply.code(502).send({ error: 'upstream_unavailable' });
+    }
+  });
+
+  app.post<{ Querystring: { e?: string } }>('/api/playback/relay/license', async (req, reply) => {
+    const token = verifyPlaybackToken(secret, String(req.query.e ?? ''));
+    if (!token || token.typ !== 'lic' || !/^https?:\/\//i.test(token.u)) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    const body = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+    try {
+      const headers: Record<string, string> = {
+        'User-Agent': 'ExoPlayer',
+        'Content-Type': String(req.headers['content-type'] || 'application/octet-stream'),
+      };
+      if (token.nv) headers['nv-authorizations'] = token.nv;
+      const res = await fetch(token.u, {
+        method: 'POST',
+        headers,
+        body,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(20_000),
+      });
+      const out = Buffer.from(await res.arrayBuffer());
+      reply.code(res.status);
+      reply.header('Cache-Control', 'no-store');
+      const type = res.headers.get('content-type');
+      if (type) reply.type(type);
+      return reply.send(out);
+    } catch (err) {
+      req.log.warn({ err }, 'playback license');
+      return reply.code(502).send({ error: 'upstream_unavailable' });
+    }
+  });
+
+  async function sendManifest(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    resolved: ResolvedPlayback,
+    kind: 'dash' | 'hls',
+  ) {
+    try {
+      const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return reply.code(502).send({ error: 'upstream_unavailable' });
+      }
+      const text = await res.text();
+      const base = publicBaseUrl(req, env);
+      reply.header('Cache-Control', 'no-store');
+      if (kind === 'dash') {
+        const dash = signPlaybackToken(secret, {
+          typ: 'dash',
+          b: directoryOf(resolved.mediaUrl),
+          r: resolved.referer || undefined,
+          o: resolved.origin || undefined,
+          exp: tokenExpiry(),
+        });
+        const rewritten = rewriteMpd(text, {
+          baseUrl: `${base}/api/playback/dash/${dash}/`,
+          relay: (absolute) => relayLink(base, secret, absolute, resolved),
+          drm: resolved.drm,
+          maxHeight: heightCap(resolved.drm),
+        });
+        return reply.type('application/dash+xml').send(rewritten);
+      }
+      const rewritten = rewriteHls(text, resolved.mediaUrl, (absolute) =>
+        relayLink(base, secret, absolute, resolved),
+      );
+      return reply.type('application/vnd.apple.mpegurl').send(rewritten);
+    } catch (err) {
+      req.log.warn({ err }, 'playback manifest');
+      return reply.code(502).send({ error: 'upstream_unavailable' });
+    }
+  }
+}

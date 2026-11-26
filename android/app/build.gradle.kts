@@ -73,7 +73,10 @@ android {
 
     buildTypes {
         debug {
-            val (a, b) = maskedSecretFields(devAppSigningSecret)
+            // flutter run hits the production API. Sign with the real secret when it is
+            // configured so debug installs are not rejected as untrusted_client.
+            val secret = if (releaseAppSigningSecret.length >= 32) releaseAppSigningSecret else devAppSigningSecret
+            val (a, b) = maskedSecretFields(secret)
             buildConfigField("String", "WS_A", "\"$a\"")
             buildConfigField("String", "WS_B", "\"$b\"")
         }

@@ -3,6 +3,18 @@ import 'package:washa/player/cdn_token_headers.dart';
 const _chromeMobileUa =
     'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
+/// App → `/api/channels/{id}/play.*` must send this and nothing else.
+const exoPlayerUserAgent = 'ExoPlayer';
+
+final _apiPlayUrl = RegExp(
+  r'/api/channels/[^/?#]+/play\.(mpd|m3u8|mp4)(\?|#|$)',
+  caseSensitive: false,
+);
+
+/// Proxied playback. Origin, Referer, and `X-Requested-With` on these URLs
+/// break playback and DRM. Embeds still use the browser package header.
+bool isApiPlayUrl(String rawUrl) => _apiPlayUrl.hasMatch(rawUrl.trim());
+
 const _browserOnlyHeaders = {
   'sec-fetch-dest',
   'sec-fetch-mode',
@@ -86,6 +98,13 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
   if (!parsed.hasScheme || !parsed.hasAuthority) return const {};
   if (parsed.scheme != 'http' && parsed.scheme != 'https') return const {};
 
+  if (isApiPlayUrl(u)) {
+    return const {
+      'User-Agent': exoPlayerUserAgent,
+      'Accept': '*/*',
+    };
+  }
+
   if (isDirectMediaUrl(u)) {
     return const {
       'User-Agent': _chromeMobileUa,
@@ -114,7 +133,18 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
     'Sec-Fetch-User': '?1',
     'Upgrade-Insecure-Requests': '1',
   };
-  if (u.toLowerCase().contains('.php')) {
+  // Authorized embed pages expect the official app marker. Media scripts do not.
+  final lower = u.toLowerCase();
+  final path = lower.split('?').first.split('#').first;
+  final directPhpMedia = path.endsWith('stream.php') || path.endsWith('manifest.php');
+  if (!directPhpMedia &&
+      (lower.contains('.php') ||
+      lower.contains('.html') ||
+      lower.contains('.htm') ||
+      lower.contains('/embed/') ||
+      lower.contains('/gateway/') ||
+      lower.contains('/player/') ||
+      lower.contains('/play/'))) {
     headers['X-Requested-With'] = 'com.washatv';
   }
   return headers;
@@ -154,6 +184,12 @@ Map<String, String> mergePlaybackHeaders(
       }
     }
     merged['Accept'] = '*/*';
+  }
+  if (isApiPlayUrl(streamUrl)) {
+    return const {
+      'User-Agent': exoPlayerUserAgent,
+      'Accept': '*/*',
+    };
   }
   return merged;
 }

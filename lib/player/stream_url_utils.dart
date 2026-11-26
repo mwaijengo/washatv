@@ -27,7 +27,14 @@ bool isLikelyIptvLiveUrl(String url) {
   return false;
 }
 
+/// `stream.php` is an HLS playlist. `manifest.php` is DASH.
+bool isDirectPhpMediaUrl(String url) => RegExp(
+      r'(^|/)(stream|manifest)\.php(\?|#|$)',
+      caseSensitive: false,
+    ).hasMatch(url.trim());
+
 bool isGatewayUrl(String url) {
+  if (isDirectPhpMediaUrl(url)) return false;
   if (_hasObviousM3u8(url) || _hasObviousMpd(url) || _hasObviousProgressive(url)) {
     return false;
   }
@@ -44,6 +51,9 @@ bool isGatewayUrl(String url) {
 
 StreamFormat detectStreamFormat(String url) {
   if (url.isEmpty) return StreamFormat.unknown;
+  final path = url.toLowerCase().split('?').first.split('#').first;
+  if (path.endsWith('stream.php')) return StreamFormat.hls;
+  if (path.endsWith('manifest.php')) return StreamFormat.dash;
   final u = url.toLowerCase();
   if (RegExp(r'\.mpd(\?|#|$)').hasMatch(u) ||
       u.contains('dash') ||
@@ -72,6 +82,7 @@ StreamFormat detectStreamFormat(String url) {
 }
 
 bool useWebViewForUrl(String url) {
+  if (isDirectPhpMediaUrl(url)) return false;
   if (_hasObviousM3u8(url) || _hasObviousMpd(url) || _hasObviousProgressive(url)) {
     return false;
   }

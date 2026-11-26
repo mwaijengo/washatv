@@ -17,10 +17,10 @@ class WebPlaybackConfig {
   final String token;
 
   String get normalizedDrmType {
+    if (clearKeyRaw.trim().isNotEmpty) return 'CLEARKEY';
     var d = drmType.trim().toUpperCase().replaceAll(RegExp(r'[\s\-]+'), '_');
     if (d == 'CLEAR_KEY') d = 'CLEARKEY';
     if (d.isNotEmpty && d != 'NONE') return d;
-    if (clearKeyRaw.isNotEmpty) return 'CLEARKEY';
     return 'NONE';
   }
 

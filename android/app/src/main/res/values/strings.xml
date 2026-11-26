@@ -20,4 +20,9 @@
     <string name="ok_understood">Sawa</string>
     <string name="player_live">LIVE</string>
     <string name="player_play_pause">Play / pause</string>
+    <string name="zoom_mode_fit">Fit</string>
+    <string name="zoom_mode_contain">Contain</string>
+    <string name="zoom_mode_kuza">Kuza</string>
+    <string name="zoom_mode_jaza">Jaza</string>
+    <string name="zoom_fab_cd">Badili ukubwa wa video</string>
 </resources>

@@ -14,6 +14,7 @@ class Channel {
     this.streamUrl = '',
     this.drm = ChannelDrm.none,
     this.drmClearKey,
+    this.licenseUrl,
   });
 
   final int id;
@@ -29,6 +30,8 @@ class Channel {
   final String streamUrl;
   final ChannelDrm drm;
   final String? drmClearKey;
+  /// Widevine license, already a server relay URL when the API resolved the channel.
+  final String? licenseUrl;
 
   bool get hasStream => streamAvailable || streamUrl.trim().isNotEmpty;
 
@@ -39,6 +42,7 @@ class Channel {
     required String streamUrl,
     required ChannelDrm drm,
     String? drmClearKey,
+    String? licenseUrl,
   }) {
     return Channel(
       id: id,
@@ -52,6 +56,7 @@ class Channel {
       streamUrl: streamUrl,
       drm: drm,
       drmClearKey: drmClearKey,
+      licenseUrl: licenseUrl,
     );
   }
 }

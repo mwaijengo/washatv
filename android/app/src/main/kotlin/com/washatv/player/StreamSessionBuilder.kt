@@ -33,25 +33,32 @@ object StreamSessionBuilder {
         }
 
         val headers = parseHeaders(headersJson)
+        val clearKeys = parseClearKeys(clearKeyHex)
 
-        // Backend sometimes ships keys without drmType — infer ClearKey when keys exist for manifests.
-        if (drmType == DrmType.NONE && clearKeyHex.isNotEmpty()) {
-            val ul = url.lowercase()
-            if (ul.contains(".mpd") || ul.contains(".m3u8") || ul.contains(".m3u")) {
-                drmType = DrmType.CLEARKEY
-            }
+        val useWebView = StreamUrlClassifier.shouldUseWebViewForUrl(url)
+
+        // Embed/gateway pages own their player (and any in-page DRM). Never attach
+        // ExoPlayer Widevine/PlayReady/ClearKey to those sessions.
+        if (useWebView) {
+            drmType = DrmType.NONE
+        } else if (clearKeys.isNotEmpty()) {
+            // ClearKey plays on phones where Widevine stays black with the clock running.
+            drmType = DrmType.CLEARKEY
         }
 
         // Widevine/PlayReady with no license URI causes native DRM failures (often crashes). Treat as clear.
         if (drmType != DrmType.NONE && drmType != DrmType.CLEARKEY && licenseUrl.isEmpty()) {
             drmType = DrmType.NONE
         }
-        if (drmType == DrmType.CLEARKEY && parseClearKeysFromHex(clearKeyHex).isEmpty()) {
+        if (drmType == DrmType.CLEARKEY && clearKeys.isEmpty()) {
             drmType = DrmType.NONE
         }
 
+        val licenseHeaders = nvAuthorizationHeaders(headers)
         val drmData = when (drmType) {
-            DrmType.CLEARKEY -> DrmData(keys = parseClearKeysFromHex(clearKeyHex), headers = null)
+            DrmType.CLEARKEY -> DrmData(keys = clearKeys, headers = null)
+            DrmType.WIDEVINE, DrmType.WIDEVINE_L1, DrmType.WIDEVINE_L3, DrmType.PLAYREADY ->
+                DrmData(headers = licenseHeaders)
             else -> DrmData(headers = null)
         }
 
@@ -60,7 +67,7 @@ object StreamSessionBuilder {
             licenseUrl = licenseUrl,
             token = token,
             expiresAt = expiresAt,
-            playerMode = if (StreamUrlClassifier.shouldUseWebViewForUrl(url)) PlayerMode.WEB else PlayerMode.EXO,
+            playerMode = if (useWebView) PlayerMode.WEB else PlayerMode.EXO,
             drmType = drmType,
             drmData = drmData,
             trialRemaining = 999_999,
@@ -73,6 +80,18 @@ object StreamSessionBuilder {
     private fun normalizeAudioLanguage(raw: String?): String {
         val v = raw?.trim()?.lowercase().orEmpty()
         return if (v == "en" || v.startsWith("en-") || v == "eng") "en" else "sw"
+    }
+
+    fun parseClearKeys(raw: String): List<ClearKey> = parseClearKeysFromHex(raw)
+
+    private fun nvAuthorizationHeaders(headers: Map<String, String>): Map<String, String>? {
+        val value = headers.entries
+            .firstOrNull { it.key.equals("nv-authorizations", ignoreCase = true) }
+            ?.value
+            ?.trim()
+            .orEmpty()
+        if (value.isEmpty()) return null
+        return mapOf("nv-authorizations" to value)
     }
 
     private fun parseHeaders(json: String): Map<String, String> {

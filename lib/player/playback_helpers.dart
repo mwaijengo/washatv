@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:washa/player/playback_http_headers.dart';
+
 Map<String, String> playbackHeadersFromData(Map<String, dynamic>? channelData) {
   if (channelData == null) return const {};
   final candidates = <Object?>[
@@ -55,21 +57,49 @@ String clearKeyPayloadFromData(Map<String, dynamic>? channelData) {
   }
 }
 
+/// URL the player will actually open. Playback responses use `url`; older
+/// payloads use `streamUrl` / `stream_url`.
+String playbackTargetUrl(Map<String, dynamic>? channelData, String playbackUrl) {
+  final direct = playbackUrl.trim();
+  if (direct.isNotEmpty) return direct;
+  if (channelData == null) return '';
+  for (final key in ['url', 'streamUrl', 'stream_url', 'mpdPath', 'mpd_path']) {
+    final value = channelData[key]?.toString().trim() ?? '';
+    if (value.isNotEmpty) return value;
+  }
+  return '';
+}
+
+bool _isEmbedPage(String playbackUrl) {
+  if (isApiPlayUrl(playbackUrl)) return false;
+  final ul = playbackUrl.toLowerCase();
+  // stream.php is an HLS playlist; manifest.php is DASH. Both play in Exo.
+  if (RegExp(r'(^|/)(stream|manifest)\.php(\?|#|$)').hasMatch(ul)) return false;
+  if (RegExp(r'\.(mpd|m3u8|m3u|mp4)(\?|#|$)').hasMatch(ul)) return false;
+  return ul.contains('.php') ||
+      ul.contains('.html') ||
+      ul.contains('.htm') ||
+      ul.contains('/embed/') ||
+      ul.contains('/gateway/') ||
+      ul.contains('/player/') ||
+      ul.contains('/play/');
+}
+
 String normalizedDrmType(
   Map<String, dynamic>? channelData,
   String clearPayload,
   String playbackUrl,
 ) {
+  final target = playbackTargetUrl(channelData, playbackUrl);
+  // Embed pages own DRM inside the WebView — never attach app DRM.
+  if (_isEmbedPage(target)) return 'NONE';
+  // Keys beat a stale Widevine label (black video, clock still running).
+  if (clearPayload.trim().isNotEmpty) return 'CLEARKEY';
   var d = (channelData?['drmType'] ?? channelData?['drm_type'] ?? 'NONE').toString().trim();
   if (d.isEmpty) d = 'NONE';
   var u = d.toUpperCase().replaceAll(RegExp(r'[\s\-]+'), '_');
   if (u == 'CLEAR_KEY') u = 'CLEARKEY';
   if (u != 'NONE') return u;
-  final ul = playbackUrl.toLowerCase();
-  if (clearPayload.isNotEmpty &&
-      (ul.contains('.mpd') || ul.contains('.m3u8') || ul.contains('.m3u'))) {
-    return 'CLEARKEY';
-  }
   return 'NONE';
 }
 

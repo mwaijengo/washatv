@@ -1,0 +1,102 @@
+const CLEARKEY_UUID = 'urn:uuid:1077efec-c0b2-4d02-ace3-3c1e52e2fb4b';
+const WIDEVINE_UUID = 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
+
+function xmlEscape(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function schemeOf(block: string): string {
+  return /schemeIdUri=["']([^"']+)["']/i.exec(block)?.[1]?.toLowerCase() ?? '';
+}
+
+/** Drop video representations above the DRM height cap (720 ClearKey, 480 Widevine). */
+export function capMpdVideoHeight(xml: string, maxHeight: number): string {
+  if (!Number.isFinite(maxHeight) || maxHeight <= 0 || maxHeight >= 10_000) return xml;
+  const drop = (block: string, height: string) => (Number(height) > maxHeight ? '' : block);
+  return xml
+    .replace(/<Representation\b[^>]*\bheight=["'](\d+)["'][^>]*>[\s\S]*?<\/Representation>/gi, drop)
+    .replace(/<Representation\b[^>]*\bheight=["'](\d+)["'][^>]*\/>/gi, drop);
+}
+
+function rewriteContentProtection(xml: string, drm: 'clearkey' | 'widevine' | 'none'): string {
+  if (drm === 'none') return xml;
+  const next = xml.replace(
+    /<ContentProtection\b[^>]*\/>|<ContentProtection\b[\s\S]*?<\/ContentProtection>/gi,
+    (block) => {
+      const scheme = schemeOf(block);
+      const clearKey = scheme.includes('1077efec');
+      const widevine = scheme.includes('edef8ba9');
+      const cenc = scheme.includes('mp4protection') || scheme.includes('cenc');
+      if (drm === 'clearkey') return clearKey || cenc ? block : '';
+      if (widevine || cenc) return block;
+      return '';
+    },
+  );
+  if (drm === 'clearkey' && !next.toLowerCase().includes('1077efec')) {
+    const tag = `<ContentProtection schemeIdUri="${CLEARKEY_UUID}" value="ClearKey"/>`;
+    if (/<AdaptationSet\b[^>]*>/i.test(next)) {
+      return next.replace(/<AdaptationSet\b[^>]*>/gi, (open) => `${open}${tag}`);
+    }
+    return next.replace(/<Period\b[^>]*>/i, (open) => `${open}${tag}`);
+  }
+  if (drm === 'widevine' && !next.toLowerCase().includes('edef8ba9')) {
+    const tag = `<ContentProtection schemeIdUri="${WIDEVINE_UUID}" value="Widevine"/>`;
+    if (/<AdaptationSet\b[^>]*>/i.test(next)) {
+      return next.replace(/<AdaptationSet\b[^>]*>/gi, (open) => `${open}${tag}`);
+    }
+  }
+  return next;
+}
+
+export function rewriteMpd(
+  xml: string,
+  opts: {
+    baseUrl: string;
+    relay: (absolute: string) => string;
+    drm: 'clearkey' | 'widevine' | 'none';
+    maxHeight: number;
+  },
+): string {
+  let out = capMpdVideoHeight(xml, opts.maxHeight);
+  out = out.replace(
+    /(media|initialization|sourceURL)=["'](https?:\/\/[^"']+)["']/gi,
+    (_all, attr: string, url: string) => `${attr}="${xmlEscape(opts.relay(url))}"`,
+  );
+  const base = xmlEscape(opts.baseUrl.endsWith('/') ? opts.baseUrl : `${opts.baseUrl}/`);
+  if (/<BaseURL\b[^>]*>[\s\S]*?<\/BaseURL>/i.test(out)) {
+    out = out.replace(/<BaseURL\b[^>]*>[\s\S]*?<\/BaseURL>/gi, `<BaseURL>${base}</BaseURL>`);
+  } else if (/<Period\b[^>]*>/i.test(out)) {
+    out = out.replace(/<Period\b[^>]*>/i, (open) => `${open}<BaseURL>${base}</BaseURL>`);
+  }
+  return rewriteContentProtection(out, opts.drm);
+}
+
+export function resolveAgainst(base: string, ref: string): string {
+  try {
+    return new URL(ref, base).toString();
+  } catch {
+    return ref;
+  }
+}
+
+export function rewriteHls(playlist: string, playlistUrl: string, relay: (absolute: string) => string): string {
+  return playlist
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI=["']([^"']+)["']/gi, (_all, uri: string) => {
+          return `URI="${relay(resolveAgainst(playlistUrl, uri))}"`;
+        });
+      }
+      return relay(resolveAgainst(playlistUrl, trimmed));
+    })
+    .join('\n');
+}
+
+export function directoryOf(url: string): string {
+  const u = new URL(url);
+  const path = u.pathname.endsWith('/') ? u.pathname : u.pathname.replace(/[^/]*$/, '');
+  return `${u.origin}${path}`;
+}

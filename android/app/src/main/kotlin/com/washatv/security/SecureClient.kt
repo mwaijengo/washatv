@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Debug
 import android.util.Base64
+import android.util.Log
 import com.washatv.BuildConfig
 import java.io.File
 import java.security.MessageDigest
@@ -21,11 +22,13 @@ class SecureClientException(val code: String, message: String) : Exception(messa
  * Must stay byte-compatible with backend/src/lib/clientAuth.ts.
  */
 object SecureClient {
+    private const val TAG = "WashaSecure"
     private const val SIG_VERSION = "v1"
     private const val B64_FLAGS = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
 
     fun signSession(context: Context, challenge: String, deviceId: String): Map<String, String> {
         val flags = integrityFlags(context)
+        Log.i(TAG, "signSession debug=${BuildConfig.DEBUG} flags=${flags.sorted().joinToString(",")}")
         if (!BuildConfig.DEBUG && (flags.contains("dbg") || flags.contains("hook"))) {
             throw SecureClientException("untrusted_device", "Environment not trusted")
         }
@@ -86,7 +89,11 @@ object SecureClient {
     private fun integrityFlags(context: Context): Set<String> {
         val flags = mutableSetOf<String>()
         val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        if (Debug.isDebuggerConnected() || Debug.waitingForDebugger() || (debuggable && !BuildConfig.DEBUG)) {
+        // flutter run attaches a debugger. Debug builds must not report that, or the
+        // server rejects the session (BLOCKED_CLIENT_FLAGS includes dbg) on every device.
+        if (!BuildConfig.DEBUG &&
+            (Debug.isDebuggerConnected() || Debug.waitingForDebugger() || debuggable)
+        ) {
             flags += "dbg"
         }
         if (hookFrameworkPresent()) flags += "hook"

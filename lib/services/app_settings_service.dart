@@ -13,6 +13,7 @@ class AppSettingsService extends ChangeNotifier {
   static const _playerKey = 'washatvUserPlayerType';
   static const _zoomKey = 'washatvUserVideoZoom';
   static const _layoutKey = 'washatvChannelDisplay';
+  static const _zoomFitDefaultMigratedKey = 'washatvUserVideoZoomFitDefaultV1';
 
   final _storage = StorageService();
   AppUserSettings _settings = AppUserSettings.defaults;
@@ -24,6 +25,14 @@ class AppSettingsService extends ChangeNotifier {
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     final dataSaver = await _storage.getDataSaverEnabled();
+    // Old default was fill (crop/zoom). Migrate once to fit so streams show the full frame.
+    if (p.getBool(_zoomFitDefaultMigratedKey) != true) {
+      final rawZoom = p.getString(_zoomKey);
+      if (rawZoom == null || rawZoom == VideoZoomPreference.fill.name) {
+        await p.setString(_zoomKey, VideoZoomPreference.fit.name);
+      }
+      await p.setBool(_zoomFitDefaultMigratedKey, true);
+    }
     _settings = AppUserSettings(
       videoQuality: VideoQualityPreference.fromStored(p.getString(_qualityKey)),
       playerType: PlayerTypePreference.fromStored(p.getString(_playerKey)),

@@ -4,9 +4,12 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.washatv.BuildConfig
 import com.washatv.safeUrlForLogs
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.washatv.domain.model.PlaybackState
 import com.washatv.domain.model.StreamQuality
 import com.washatv.domain.model.StreamSession
@@ -64,6 +67,8 @@ class WebViewEngine(
         }
         h["Accept"] = "text/html,application/xhtml+xml,*/*;q=0.8"
         h["Accept-Language"] = acceptLanguageFor(lang)
+        h.keys.filter { it.equals("nv-authorizations", ignoreCase = true) }
+            .forEach { h.remove(it) }
         return h
     }
 
@@ -96,6 +101,7 @@ class WebViewEngine(
                         favicon: android.graphics.Bitmap?,
                     ) {
                         pageLoadGeneration++
+                        view?.evaluateJavascript(GatewayWebViewHelper.EME_L3_COMPAT_JS, null)
                         pageFinishRunnable?.let { mainHandler.removeCallbacks(it) }
                         pageFinishRunnable = null
                         playbackStarted = false
@@ -104,8 +110,22 @@ class WebViewEngine(
                         onPlaybackStateChanged(PlaybackState.BUFFERING)
                     }
 
+                    override fun onLoadResource(view: WebView?, resUrl: String?) {
+                        if (BuildConfig.DEBUG && resUrl != null &&
+                            !Regex("""\.(png|jpe?g|gif|webp|svg|css|woff2?|ico)(\?|$)""", RegexOption.IGNORE_CASE)
+                                .containsMatchIn(resUrl)
+                        ) {
+                            Log.d("WashaNet", resUrl.take(500))
+                        }
+                    }
+
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                         super.onPageFinished(view, finishedUrl)
+                        // Re-assert EME compat after document scripts (Shaka polyfills) load.
+                        view?.evaluateJavascript(GatewayWebViewHelper.EME_L3_COMPAT_JS, null)
+                        if (BuildConfig.DEBUG) {
+                            mainHandler.postDelayed({ dumpPageForDebug(view) }, 7000)
+                        }
                         if (!isExternalWebPage) return
                         schedulePageReadyPoll()
                     }
@@ -156,6 +176,13 @@ class WebViewEngine(
                     },
                 )
                 addJavascriptInterface(jsInterface!!, "ShakaPlayerBridge")
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        GatewayWebViewHelper.EME_L3_COMPAT_JS,
+                        setOf("*"),
+                    )
+                }
             }
 
             val wv = webView ?: return
@@ -169,6 +196,21 @@ class WebViewEngine(
             }
         } catch (e: Exception) {
             onError("Failed to initialize WebView: ${e.message}")
+        }
+    }
+
+    /** Debug only: saves the live gateway DOM so DRM / manifest setup can be inspected with adb. */
+    private fun dumpPageForDebug(view: WebView?) {
+        view?.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { raw ->
+            try {
+                val html = org.json.JSONTokener(raw ?: "").nextValue() as? String
+                if (html != null) {
+                    java.io.File(context.filesDir, "page_dump.html").writeText(html)
+                    Log.d("WashaPage", "dumped page_dump.html chars=${html.length}")
+                }
+            } catch (e: Exception) {
+                Log.w("WashaPage", "dump failed: ${e.message}")
+            }
         }
     }
 

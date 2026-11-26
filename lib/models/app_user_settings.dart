@@ -81,7 +81,7 @@ enum VideoZoomPreference {
   static VideoZoomPreference fromStored(String? raw) {
     return VideoZoomPreference.values.firstWhere(
       (e) => e.name == raw,
-      orElse: () => VideoZoomPreference.fill,
+      orElse: () => VideoZoomPreference.fit,
     );
   }
 }
@@ -107,7 +107,7 @@ class AppUserSettings {
   const AppUserSettings({
     this.videoQuality = VideoQualityPreference.auto,
     this.playerType = PlayerTypePreference.auto,
-    this.videoZoom = VideoZoomPreference.fill,
+    this.videoZoom = VideoZoomPreference.fit,
     this.channelDisplay = ChannelDisplayStyle.scroll,
     this.dataSaver = false,
   });

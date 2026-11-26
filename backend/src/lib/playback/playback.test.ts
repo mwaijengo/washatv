@@ -1,0 +1,84 @@
+/**
+ * Run: npx tsx src/lib/playback/playback.test.ts
+ */
+import assert from 'node:assert/strict';
+import { presentChannelPlayback } from './present.js';
+import { resolvePlaybackSource } from './resolve.js';
+import { rewriteHls, rewriteMpd } from './rewrite.js';
+import { signPlaybackToken, verifyPlaybackToken } from './token.js';
+
+const secret = 'test-playback-secret-0123456789abcdef';
+
+const play = signPlaybackToken(secret, { typ: 'play', ch: 'CH-1', exp: Math.floor(Date.now() / 1000) + 60 });
+assert.equal(verifyPlaybackToken(secret, play)?.typ, 'play');
+assert.equal(verifyPlaybackToken('other-secret-0123456789abcdef', play), null);
+assert.equal(verifyPlaybackToken(secret, `${play}x`), null);
+
+const mpd = `<?xml version="1.0"?>
+<MPD><Period>
+<AdaptationSet>
+<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+<Representation id="1" bandwidth="1" width="1920" height="1080" media="https://cdn.test/hi.m4s"/>
+<Representation id="2" bandwidth="1" width="1280" height="720" media="seg_$Number$.m4s" initialization="https://cdn.test/init.mp4"/>
+</AdaptationSet>
+</Period></MPD>`;
+const rewritten = rewriteMpd(mpd, {
+  baseUrl: 'https://api.test/api/playback/dash/tok/',
+  relay: (url) => `https://api.test/relay?u=${encodeURIComponent(url)}`,
+  drm: 'clearkey',
+  maxHeight: 720,
+});
+assert.equal(rewritten.includes('height="1080"'), false);
+assert.equal(rewritten.includes('edef8ba9'), false);
+assert.equal(rewritten.includes('1077efec-c0b2-4d02-ace3-3c1e52e2fb4b'), true);
+assert.match(rewritten, /<BaseURL>https:\/\/api\.test\/api\/playback\/dash\/tok\/<\/BaseURL>/);
+assert.match(rewritten, /media="seg_\$Number\$\.m4s"/);
+assert.match(rewritten, /initialization="https:\/\/api\.test\/relay\?u=/);
+
+const hls = rewriteHls(
+  '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://cdn.test/a.m3u8\n',
+  'https://cdn.test/master.m3u8',
+  (url) => `https://api.test/relay?u=${encodeURIComponent(url)}`,
+);
+assert.equal(hls.includes('\nhttps://cdn.test/'), false);
+assert.match(hls, /https:\/\/api\.test\/relay\?u=/);
+
+const direct = await resolvePlaybackSource({
+  streamUrl: 'https://cdn.test/live.m3u8',
+  drm: 'none',
+  clearKey: '',
+});
+assert.equal(direct?.kind, 'hls');
+assert.equal(direct?.mediaUrl, 'https://cdn.test/live.m3u8');
+
+const gateway = await resolvePlaybackSource(
+  { streamUrl: 'https://nur.test/v2/player.php?channel=1', drm: 'widevine', clearKey: '' },
+  (async () =>
+    new Response(
+      JSON.stringify({
+        stream_url: 'https://cdn.test/AzamSport1.mpd',
+        clear_key: '00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100',
+        licenseUrl: 'https://license.test/wv',
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as typeof fetch,
+);
+assert.equal(gateway?.drm, 'clearkey');
+assert.equal(gateway?.kind, 'dash');
+assert.equal(gateway?.licenseUrl, '');
+assert.match(gateway?.clearKey ?? '', /00112233/);
+
+const presented = await presentChannelPlayback({
+  baseUrl: 'https://api.test',
+  secret,
+  channelId: 'CH-prem',
+  streamUrl: 'https://cdn.test/prem.mpd',
+  drm: 'clearkey',
+  clearKey: 'kid:key',
+});
+assert.match(presented?.stream_url ?? '', /\/api\/channels\/CH-prem\/play\.mpd\?e=/);
+assert.equal(presented?.drm, 'clearkey');
+assert.equal(presented?.drm_clear_key, 'kid:key');
+assert.equal(presented?.stream_url.includes('cdn.test'), false);
+
+console.log('playback tests ok');

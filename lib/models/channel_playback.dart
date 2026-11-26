@@ -127,13 +127,28 @@ class PlaybackStream {
         if (k.isNotEmpty && v.isNotEmpty) headers[k] = v;
       });
     }
+    final clearKey = json['drmClearKey']?.toString() ??
+        json['drm_clear_key']?.toString() ??
+        json['clearKeyHex']?.toString() ??
+        json['clear_key']?.toString();
+    var drmType = (json['drmType'] ?? json['drm_type'] ?? 'NONE').toString().toUpperCase();
+    if (drmType == 'CLEAR_KEY') drmType = 'CLEARKEY';
+    if (clearKey != null && clearKey.trim().isNotEmpty) drmType = 'CLEARKEY';
     return PlaybackStream(
       priority: int.tryParse('${json['priority']}') ?? 0,
-      url: json['url']?.toString().trim() ?? '',
-      drmType: (json['drmType'] ?? json['drm_type'] ?? 'NONE').toString().toUpperCase(),
-      drmClearKey: json['drmClearKey']?.toString() ?? json['drm_clear_key']?.toString(),
+      url: _firstHttpUrl(json),
+      drmType: drmType,
+      drmClearKey: clearKey,
       licenseUrl: json['licenseUrl']?.toString() ?? json['license_url']?.toString(),
       headers: headers,
     );
+  }
+
+  static String _firstHttpUrl(Map<String, dynamic> json) {
+    for (final key in ['url', 'streamUrl', 'stream_url', 'mpdPath', 'mpd_path']) {
+      final value = json[key]?.toString().trim() ?? '';
+      if (value.isNotEmpty) return value;
+    }
+    return '';
   }
 }

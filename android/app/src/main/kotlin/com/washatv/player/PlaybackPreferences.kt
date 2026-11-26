@@ -4,7 +4,7 @@ package com.washatv.player
 data class PlaybackPreferences(
     val dataSaver: Boolean = false,
     val defaultQuality: String = "",
-    val videoZoomMode: String = "zoom",
+    val videoZoomMode: String = "fit",
 ) {
     fun maxVideoHeight(): Int {
         if (dataSaver) return 360

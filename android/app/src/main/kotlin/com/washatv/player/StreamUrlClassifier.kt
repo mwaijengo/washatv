@@ -33,9 +33,17 @@ object StreamUrlClassifier {
             iptvHostPath.containsMatchIn(base)
     }
 
+    /** `stream.php` is HLS. `manifest.php` is DASH. Neither is a WebView page. */
+    fun isDirectPhpMediaUrl(url: String): Boolean {
+        val path = url.trim().substringBefore('?').substringBefore('#')
+        return path.endsWith("stream.php", ignoreCase = true) ||
+            path.endsWith("manifest.php", ignoreCase = true)
+    }
+
     fun isGatewayUrl(url: String): Boolean {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return false
+        if (isDirectPhpMediaUrl(trimmed)) return false
         if (hasObviousM3u8(trimmed) || hasObviousMpd(trimmed) || hasObviousProgressive(trimmed)) {
             return false
         }
@@ -54,6 +62,9 @@ object StreamUrlClassifier {
     fun detectFormat(url: String): Format {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return Format.UNKNOWN
+        val path = trimmed.substringBefore('?').substringBefore('#')
+        if (path.endsWith("stream.php", ignoreCase = true)) return Format.HLS
+        if (path.endsWith("manifest.php", ignoreCase = true)) return Format.DASH
         val u = trimmed.lowercase()
         if (hasObviousMpd(trimmed) ||
             (u.contains("dash") && !hasObviousM3u8(trimmed)) ||

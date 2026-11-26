@@ -52,6 +52,7 @@ import { safeEqual } from '../lib/clientAuth.js';
 import { touchLastSeen } from '../lib/presence.js';
 import { FixedWindowLimiter } from '../lib/rateLimit.js';
 import { clientIp, ipAllowed, ipTag, parseIpAllowList } from '../lib/clientIp.js';
+import { registerPlaybackProxyRoutes } from './playbackProxy.js';
 import { readViewerClaims, registerViewerSecurityRoutes } from './viewerSecurity.js';
 
 /** Viewer catalog never carries playback secrets; streams come from POST /public/playback. */
@@ -274,6 +275,7 @@ export async function registerRoutes(
     : PUBLIC_CHANNEL_COLUMNS;
 
   await registerViewerSecurityRoutes(app, { pool, env });
+  await registerPlaybackProxyRoutes(app, { pool, env });
 
   async function notifyClientsAfterPremiumGrant() {
     try {

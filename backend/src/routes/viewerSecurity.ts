@@ -15,6 +15,7 @@ import { FixedWindowLimiter } from '../lib/rateLimit.js';
 import { normalizeUserPremiumWindows, PREMIUM_ACTIVE_SQL } from '../lib/premiumAccess.js';
 import { buildAppUpdatePayload, fetchAppUpdateSettings } from '../lib/appUpdatePolicy.js';
 import { clientIp, ipTag } from '../lib/clientIp.js';
+import { presentChannelPlayback, publicBaseUrl } from '../lib/playback/present.js';
 import { touchLastSeen } from '../lib/presence.js';
 
 const PLAYBACK_PAYLOAD_TTL_MS = 5 * 60_000;
@@ -228,15 +229,29 @@ export async function registerViewerSecurityRoutes(
         if (!active.rowCount) return reply.code(402).send({ error: 'premium_required' });
       }
 
-      req.log.info({ deviceId: viewer.sub, channelId: channel.id }, 'playback resolved');
+      const presented = await presentChannelPlayback({
+        baseUrl: publicBaseUrl(req, env),
+        secret: env.APP_SIGNING_SECRET,
+        channelId: channel.id,
+        streamUrl: channel.stream_url,
+        drm: channel.drm,
+        clearKey: channel.drm_clear_key,
+      });
+      if (!presented) return reply.code(404).send({ error: 'stream_unavailable' });
+
+      req.log.info(
+        { deviceId: viewer.sub, channelId: channel.id, drm: presented.drm },
+        'playback resolved',
+      );
       const key = playbackSealKey(env.APP_SIGNING_SECRET, viewer.sid, viewer.sub);
       return {
         ok: true,
         sealed: sealJson(key, {
           channel_id: channel.id,
-          stream_url: channel.stream_url,
-          drm: channel.drm,
-          drm_clear_key: channel.drm_clear_key,
+          stream_url: presented.stream_url,
+          drm: presented.drm,
+          drm_clear_key: presented.drm_clear_key,
+          license_url: presented.license_url,
           exp: Date.now() + PLAYBACK_PAYLOAD_TTL_MS,
         }),
       };
