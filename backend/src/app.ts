@@ -18,6 +18,7 @@ export async function buildApp(env: Env) {
     },
     trustProxy: true,
     bodyLimit: 256 * 1024,
+    routerOptions: { maxParamLength: 2048 },
   });
 
   app.addHook('onSend', async (_req, reply, payload) => {

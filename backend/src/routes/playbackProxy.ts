@@ -3,7 +3,8 @@ import type { Env } from '../config/env.js';
 import type { DbPool } from '../db/pool.js';
 import { publicBaseUrl } from '../lib/playback/present.js';
 import { resolvePlaybackSource, type ResolvedPlayback } from '../lib/playback/resolve.js';
-import { directoryOf, rewriteHls, rewriteMpd } from '../lib/playback/rewrite.js';
+import { directoryOf, directoryUrl, rewriteHls, rewriteMpd } from '../lib/playback/rewrite.js';
+import { isPublicMediaUrl, loadSlot, saveSlots, shortRelative, slotId, type PlaybackSlot } from '../lib/playback/slots.js';
 import { signPlaybackToken, tokenExpiry, verifyPlaybackToken } from '../lib/playback/token.js';
 import { fetchUpstream, pipeUpstream } from '../lib/playback/upstream.js';
 
@@ -28,6 +29,19 @@ async function loadChannel(pool: DbPool, id: string): Promise<ChannelRow | null>
   );
   if (!ch.rowCount) return null;
   return ch.rows[0] as ChannelRow;
+}
+
+function remember(
+  secret: string,
+  pending: PlaybackSlot[],
+  kind: PlaybackSlot['kind'],
+  url: string,
+  referer: string,
+  origin: string,
+): string {
+  const id = slotId(secret, kind, url, referer);
+  pending.push({ id, kind, url, referer, origin });
+  return id;
 }
 
 function relayLink(base: string, secret: string, absolute: string, resolved: ResolvedPlayback): string {
@@ -155,6 +169,63 @@ export async function registerPlaybackProxyRoutes(
     },
   );
 
+  app.get<{ Params: { id: string } }>('/api/playback/m/:id', async (req, reply) => {
+    return serveSlot(req, reply, false);
+  });
+
+  app.get<{ Params: { id: string } }>('/api/playback/m/:id/*', async (req, reply) => {
+    return serveSlot(req, reply, true);
+  });
+
+  async function serveSlot(req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply, nested: boolean) {
+    const slot = await loadSlot(pool, req.params.id);
+    if (!slot) return reply.code(404).send({ error: 'not_found' });
+    let target = slot.url;
+    if (slot.kind === 'dir') {
+      const marker = `/api/playback/m/${req.params.id}/`;
+      const raw = req.raw.url ?? req.url;
+      const at = raw.indexOf(marker);
+      const rel = at >= 0 ? raw.slice(at + marker.length) : '';
+      if (!nested || !rel || rel.includes('..') || rel.includes('://') || rel.startsWith('/')) {
+        return reply.code(400).send({ error: 'bad_path' });
+      }
+      let next: URL;
+      try {
+        next = new URL(rel, slot.url);
+      } catch {
+        return reply.code(400).send({ error: 'bad_path' });
+      }
+      const dir = new URL(slot.url);
+      const prefix = dir.pathname.endsWith('/') ? dir.pathname : `${dir.pathname}/`;
+      if (next.origin !== dir.origin || !next.pathname.startsWith(prefix) || !isPublicMediaUrl(next.toString())) {
+        return reply.code(400).send({ error: 'bad_path' });
+      }
+      target = next.toString();
+    } else if (nested) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    try {
+      const res = await fetchUpstream(target, slot.referer, slot.origin, requestRange(req));
+      const type = res.headers.get('content-type') ?? '';
+      if (target.includes('.m3u8') || type.includes('mpegurl')) {
+        const text = await res.text();
+        const pending: PlaybackSlot[] = [];
+        const base = publicBaseUrl(req, env);
+        const rewritten = rewriteHls(text, target, (absolute) => {
+          const id = remember(secret, pending, 'file', absolute, slot.referer, slot.origin);
+          return `${base}/api/playback/m/${id}`;
+        });
+        await saveSlots(pool, pending);
+        reply.header('Cache-Control', 'no-store');
+        return reply.type('application/vnd.apple.mpegurl').send(rewritten);
+      }
+      return sendUpstream(reply, res, type || 'application/octet-stream');
+    } catch (err) {
+      req.log.warn({ err }, 'playback slot');
+      return reply.code(502).send({ error: 'upstream_unavailable' });
+    }
+  }
+
   app.get<{ Params: { token: string; '*': string } }>('/api/playback/dash/:token/*', async (req, reply) => {
     const token = verifyPlaybackToken(secret, req.params.token);
     if (!token || token.typ !== 'dash') return reply.code(404).send({ error: 'not_found' });
@@ -249,27 +320,34 @@ export async function registerPlaybackProxyRoutes(
       const text = await res.text();
       const base = publicBaseUrl(req, env);
       reply.header('Cache-Control', 'no-store');
+      const pending: PlaybackSlot[] = [];
+      const referer = resolved.referer;
+      const origin = resolved.origin;
       if (kind === 'dash') {
-        // Segments go through this API. The installed app then never talks to
-        // the CDN, so a header fix here plays on every phone without an update.
-        const dash = signPlaybackToken(secret, {
-          typ: 'dash',
-          b: directoryOf(resolved.mediaUrl),
-          r: resolved.referer || undefined,
-          o: resolved.origin || undefined,
-          exp: tokenExpiry(),
-        });
+        // One short id for the CDN directory. Segment templates stay relative,
+        // so Exo requests /api/playback/m/<id>/init.mp4 instead of a signed URL.
+        const dir = directoryUrl(resolved.mediaUrl);
+        const dirId = remember(secret, pending, 'dir', dir, referer, origin);
         const rewritten = rewriteMpd(text, {
-          baseUrl: `${base}/api/playback/dash/${dash}/`,
-          relay: (absolute) => relayLink(base, secret, absolute, resolved),
+          baseUrl: `${base}/api/playback/m/${dirId}/`,
+          mpdUrl: resolved.mediaUrl,
+          relay: (absolute) => {
+            const rel = shortRelative(dir, absolute);
+            if (rel) return rel;
+            const id = remember(secret, pending, 'file', absolute, referer, origin);
+            return `${base}/api/playback/m/${id}`;
+          },
           drm: resolved.drm,
           maxHeight: heightCap(resolved.drm),
         });
+        await saveSlots(pool, pending);
         return reply.type('application/dash+xml').send(rewritten);
       }
-      const rewritten = rewriteHls(text, resolved.mediaUrl, (absolute) =>
-        relayLink(base, secret, absolute, resolved),
-      );
+      const rewritten = rewriteHls(text, resolved.mediaUrl, (absolute) => {
+        const id = remember(secret, pending, 'file', absolute, referer, origin);
+        return `${base}/api/playback/m/${id}`;
+      });
+      await saveSlots(pool, pending);
       return reply.type('application/vnd.apple.mpegurl').send(rewritten);
     } catch (err) {
       req.log.warn({ err }, 'playback manifest');

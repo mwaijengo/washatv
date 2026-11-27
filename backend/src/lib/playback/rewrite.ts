@@ -71,23 +71,33 @@ export function rewriteMpd(
   xml: string,
   opts: {
     baseUrl: string;
+    /** Manifest url. Relative refs are made absolute before `relay` sees them. */
+    mpdUrl?: string;
     relay: (absolute: string) => string;
     drm: 'clearkey' | 'widevine' | 'none';
     maxHeight: number;
   },
 ): string {
   let out = steadyLiveMpd(capMpdVideoHeight(xml, opts.maxHeight));
-  out = out.replace(
-    /(media|initialization|sourceURL)=["'](https?:\/\/[^"']+)["']/gi,
-    (_all, attr: string, url: string) => `${attr}="${xmlEscape(opts.relay(url))}"`,
-  );
+  out = rewriteContentProtection(out, opts.drm);
+  // Drop every CDN BaseURL. One short BaseURL below is what Exo resolves against.
+  out = out.replace(/<(?:[A-Za-z0-9]+:)?BaseURL\b[^>]*>[\s\S]*?<\/(?:[A-Za-z0-9]+:)?BaseURL>/gi, '');
+  out = out.replace(/<(?:[A-Za-z0-9]+:)?BaseURL\b[^>]*\/>/gi, '');
+  out = out.replace(/\b(media|initialization|sourceURL|url)="([^"]+)"/gi, (all, attr: string, ref: string) => {
+    const raw = ref.trim();
+    if (!raw || raw.includes('$')) return all;
+    const abs = /^https?:\/\//i.test(raw) || !opts.mpdUrl ? raw : resolveAgainst(opts.mpdUrl, raw);
+    if (!/^https?:\/\//i.test(abs)) return all;
+    return `${attr}="${xmlEscape(opts.relay(abs))}"`;
+  });
   const base = xmlEscape(opts.baseUrl.endsWith('/') ? opts.baseUrl : `${opts.baseUrl}/`);
-  if (/<BaseURL\b[^>]*>[\s\S]*?<\/BaseURL>/i.test(out)) {
-    out = out.replace(/<BaseURL\b[^>]*>[\s\S]*?<\/BaseURL>/gi, `<BaseURL>${base}</BaseURL>`);
-  } else if (/<Period\b[^>]*>/i.test(out)) {
-    out = out.replace(/<Period\b[^>]*>/i, (open) => `${open}<BaseURL>${base}</BaseURL>`);
+  const baseTag = `<BaseURL>${base}</BaseURL>`;
+  if (/<([A-Za-z0-9]+:)?Period\b[^>]*>/i.test(out)) {
+    out = out.replace(/<([A-Za-z0-9]+:)?Period\b[^>]*>/gi, (open) => `${open}${baseTag}`);
+  } else if (/<([A-Za-z0-9]+:)?MPD\b[^>]*>/i.test(out)) {
+    out = out.replace(/<([A-Za-z0-9]+:)?MPD\b[^>]*>/i, (open) => `${open}${baseTag}`);
   }
-  return rewriteContentProtection(out, opts.drm);
+  return out;
 }
 
 export function resolveAgainst(base: string, ref: string): string {
@@ -135,4 +145,12 @@ export function directoryOf(url: string): string {
   const u = new URL(url);
   const path = u.pathname.endsWith('/') ? u.pathname : u.pathname.replace(/[^/]*$/, '');
   return `${u.origin}${path}`;
+}
+
+/** Directory of a manifest, keeping the signed query the CDN expects on each segment. */
+export function directoryUrl(url: string): string {
+  const u = new URL(url);
+  const path = u.pathname.endsWith('/') ? u.pathname : u.pathname.replace(/[^/]*$/, '');
+  u.pathname = path.endsWith('/') ? path : `${path}/`;
+  return u.toString();
 }

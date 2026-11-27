@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { presentChannelPlayback } from './present.js';
 import { resolvePlaybackSource } from './resolve.js';
-import { alignClearKeyToMpd, rewriteHls, rewriteMpd } from './rewrite.js';
+import { alignClearKeyToMpd, directoryUrl, rewriteHls, rewriteMpd } from './rewrite.js';
+import { shortRelative, slotId } from './slots.js';
 import { signPlaybackToken, verifyPlaybackToken } from './token.js';
 import { mediaHeaderAttempts } from './upstream.js';
 
@@ -35,6 +36,27 @@ assert.equal(rewritten.includes('1077efec-c0b2-4d02-ace3-3c1e52e2fb4b'), true);
 assert.match(rewritten, /<BaseURL>https:\/\/api\.test\/api\/playback\/dash\/tok\/<\/BaseURL>/);
 assert.match(rewritten, /media="seg_\$Number\$\.m4s"/);
 assert.match(rewritten, /initialization="https:\/\/api\.test\/relay\?u=/);
+assert.equal(rewritten.includes('cdn.test/long'), false);
+
+const templated = rewriteMpd(
+  '<MPD><Period><BaseURL>https://cdn.test/long/?token=secret</BaseURL><SegmentTemplate initialization="init.mp4" media="seg_$Number$.m4s"/></Period></MPD>',
+  {
+    baseUrl: 'https://api.test/api/playback/m/dir/',
+    mpdUrl: 'https://cdn.test/dash/a.mpd',
+    relay: (url) => `SHORT:${url}`,
+    drm: 'none',
+    maxHeight: 10_000,
+  },
+);
+assert.equal(templated.includes('cdn.test/long'), false);
+assert.match(templated, /initialization="SHORT:https:\/\/cdn\.test\/dash\/init\.mp4"/);
+assert.match(templated, /media="seg_\$Number\$\.m4s"/);
+assert.match(templated, /<BaseURL>https:\/\/api\.test\/api\/playback\/m\/dir\/<\/BaseURL>/);
+
+const dir = directoryUrl('https://cdn.test/live/a.mpd?token=LONG');
+assert.equal(shortRelative(dir, 'https://cdn.test/live/init.mp4'), 'init.mp4');
+assert.equal(shortRelative(dir, `https://cdn.test/live/init.mp4?${'x'.repeat(90)}`), null);
+assert.equal(slotId(secret, 'dir', dir, '').length < 80, true);
 
 const live = rewriteMpd(
   '<MPD type="dynamic" minimumUpdatePeriod="PT2S"><Period></Period></MPD>',
