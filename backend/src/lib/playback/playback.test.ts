@@ -104,16 +104,17 @@ assert.equal(
   'c31df160-0afc-3379-9eca-c543331803f2:aabb',
 );
 
-const bare = mediaHeaderAttempts('', '');
-assert.equal(bare.length, 2);
-assert.equal(bare[0]['User-Agent'], 'ExoPlayer');
-assert.equal('Referer' in bare[0], false);
-assert.equal('Origin' in bare[0], false);
-assert.equal(bare[1]['User-Agent'].includes('Chrome'), true);
-const withGateway = mediaHeaderAttempts('https://nur.test/', 'https://nur.test');
-assert.equal(withGateway[0]['User-Agent'], 'ExoPlayer');
-assert.equal('Referer' in withGateway[0], false);
-assert.equal(withGateway[1].Referer, 'https://nur.test/');
-assert.equal(withGateway.some((h) => 'X-Requested-With' in h || 'nv-authorizations' in h), false);
+const bare = mediaHeaderAttempts('https://cdn.test/live.mpd', '', '');
+assert.equal(bare[0].headers['User-Agent'], 'ExoPlayer');
+assert.equal('Referer' in bare[0].headers, false);
+assert.equal(bare[1].headers['User-Agent'].includes('Chrome'), true);
+const withGateway = mediaHeaderAttempts('https://cdn.test/a.mpd', 'https://nur.test/', 'https://nur.test');
+assert.equal(withGateway[0].headers['User-Agent'], 'ExoPlayer');
+assert.equal(withGateway[0].headers.Referer, 'https://nur.test/');
+assert.equal(withGateway.some((item) => item.bare && !('Referer' in item.headers)), true);
+assert.equal(withGateway.some((item) => 'X-Requested-With' in item.headers || 'nv-authorizations' in item.headers), false);
+const php = mediaHeaderAttempts('https://nur.test/stream.php', 'https://nur.test/', 'https://nur.test');
+assert.equal(php[0].headers['X-Requested-With'], 'com.washatv');
+assert.equal(php.some((item) => item.bare && !('X-Requested-With' in item.headers)), true);
 
 console.log('playback tests ok');

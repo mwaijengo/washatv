@@ -34,7 +34,7 @@ export function mediaKind(url: string): MediaKind | null {
   const path = pathOf(url);
   if (path.endsWith('.mpd') || path.endsWith('manifest.php')) return 'dash';
   if (path.endsWith('.m3u8') || path.endsWith('.m3u') || path.endsWith('stream.php')) return 'hls';
-  if (/\.(mp4|m4v|webm|mkv|ts)$/.test(path)) return 'file';
+  if (/\.(mp4|m4v|webm|mkv|mov|ts)$/.test(path)) return 'file';
   return null;
 }
 
@@ -43,7 +43,10 @@ export function isGatewayPage(url: string): boolean {
   if (mediaKind(url)) return false;
   const path = pathOf(url);
   if (/\.(php|html?|asp|aspx|cgi|jsp)$/.test(path)) return true;
-  if (/\/(embed|player|gateway|watch)\//.test(path)) return true;
+  if (/\/(embed|player|gateway|watch|play)\//.test(path)) return true;
+  if (/youtube\.com\/embed|youtube-nocookie\.com\/embed|player\.vimeo\.com|dailymotion\.com\/embed|facebook\.com\/plugins\/video/.test(url)) {
+    return true;
+  }
   try {
     const u = new URL(url);
     const segs = u.pathname.split('/').filter(Boolean);

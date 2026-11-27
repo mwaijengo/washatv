@@ -41,11 +41,22 @@ function relayLink(base: string, secret: string, absolute: string, resolved: Res
   return `${base}/api/playback/relay?e=${e}`;
 }
 
+function requestRange(req: FastifyRequest): string {
+  const range = req.headers.range;
+  return typeof range === 'string' ? range : '';
+}
+
 async function sendUpstream(reply: FastifyReply, res: Response, contentType: string) {
   if (!res.ok || !res.body) {
     await res.body?.cancel().catch(() => undefined);
     return reply.code(502).send({ error: 'upstream_unavailable' });
   }
+  if (res.status === 206) reply.code(206);
+  const contentRange = res.headers.get('content-range');
+  if (contentRange) reply.header('Content-Range', contentRange);
+  const length = res.headers.get('content-length');
+  if (length) reply.header('Content-Length', length);
+  reply.header('Accept-Ranges', 'bytes');
   reply.header('Cache-Control', 'no-store');
   reply.type(contentType);
   const stream = pipeUpstream(res);
@@ -115,7 +126,7 @@ export async function registerPlaybackProxyRoutes(
       const resolved = await openResolved(req.params.id, String(req.query.e ?? ''));
       if (!resolved || resolved.kind !== 'file') return reply.code(404).send({ error: 'stream_unavailable' });
       try {
-        const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
+        const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin, requestRange(req));
         return sendUpstream(reply, res, res.headers.get('content-type') || 'video/mp4');
       } catch (err) {
         req.log.warn({ err }, 'playback file');
@@ -135,7 +146,7 @@ export async function registerPlaybackProxyRoutes(
       if (!resolved) return reply.code(404).send({ error: 'stream_unavailable' });
       const upstream = new URL(req.params.file, directoryOf(resolved.mediaUrl)).toString();
       try {
-        const res = await fetchUpstream(upstream, resolved.referer, resolved.origin);
+        const res = await fetchUpstream(upstream, resolved.referer, resolved.origin, requestRange(req));
         return sendUpstream(reply, res, res.headers.get('content-type') || 'application/octet-stream');
       } catch (err) {
         req.log.warn({ err }, 'playback segment');
@@ -151,7 +162,7 @@ export async function registerPlaybackProxyRoutes(
     if (!rel || rel.includes('..')) return reply.code(400).send({ error: 'bad_path' });
     const upstream = new URL(rel, token.b.endsWith('/') ? token.b : `${token.b}/`).toString();
     try {
-      const res = await fetchUpstream(upstream, token.r ?? '', token.o ?? '');
+      const res = await fetchUpstream(upstream, token.r ?? '', token.o ?? '', requestRange(req));
       return sendUpstream(reply, res, res.headers.get('content-type') || 'application/octet-stream');
     } catch (err) {
       req.log.warn({ err }, 'playback dash');
@@ -165,7 +176,7 @@ export async function registerPlaybackProxyRoutes(
       return reply.code(404).send({ error: 'not_found' });
     }
     try {
-      const res = await fetchUpstream(token.u, token.r ?? '', token.o ?? '');
+      const res = await fetchUpstream(token.u, token.r ?? '', token.o ?? '', requestRange(req));
       const type = res.headers.get('content-type') ?? '';
       if (token.u.includes('.m3u8') || type.includes('mpegurl')) {
         const text = await res.text();
