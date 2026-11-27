@@ -63,12 +63,17 @@ export async function presentChannelPlayback(input: {
     clearKey = await alignDashClearKey(resolved, clearKey);
   }
   const exp = tokenExpiry();
-  // Channel id only. The resolved CDN url stays on the server, so the play
-  // link cannot grow long enough for a proxy to answer 414.
+  // Keep the resolved CDN address here so the manifest request does not open
+  // the gateway a second time. Segment links stay short on their own.
   const play = signPlaybackToken(input.secret, {
     typ: 'play',
     ch: input.channelId,
     exp,
+    u: resolved.mediaUrl,
+    k: resolved.kind,
+    r: resolved.referer || undefined,
+    o: resolved.origin || undefined,
+    d: resolved.drm,
   });
   const ext = extFor(resolved.kind);
   const ck = resolved.drm === 'clearkey' ? '&ck=1' : '';

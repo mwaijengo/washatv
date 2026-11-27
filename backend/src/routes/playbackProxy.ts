@@ -340,7 +340,26 @@ export async function registerPlaybackProxyRoutes(
           drm: resolved.drm,
           maxHeight: heightCap(resolved.drm),
         });
-        await saveSlots(pool, pending);
+        try {
+          await saveSlots(pool, pending);
+        } catch (err) {
+          req.log.warn({ err }, 'playback slots');
+          const dash = signPlaybackToken(secret, {
+            typ: 'dash',
+            b: dir,
+            r: referer || undefined,
+            o: origin || undefined,
+            exp: tokenExpiry(),
+          });
+          const fallback = rewriteMpd(text, {
+            baseUrl: `${base}/api/playback/dash/${dash}/`,
+            mpdUrl: resolved.mediaUrl,
+            relay: (absolute) => relayLink(base, secret, absolute, resolved),
+            drm: resolved.drm,
+            maxHeight: heightCap(resolved.drm),
+          });
+          return reply.type('application/dash+xml').send(fallback);
+        }
         return reply.type('application/dash+xml').send(rewritten);
       }
       const rewritten = rewriteHls(text, resolved.mediaUrl, (absolute) => {
