@@ -3,7 +3,7 @@ import type { Env } from '../../config/env.js';
 import { resolvePlaybackSource, type ResolvedPlayback } from './resolve.js';
 import { alignClearKeyToMpd } from './rewrite.js';
 import { signPlaybackToken, tokenExpiry } from './token.js';
-import { mediaHeaders } from './upstream.js';
+import { fetchUpstream } from './upstream.js';
 
 export type PresentedPlayback = {
   stream_url: string;
@@ -26,11 +26,7 @@ export function publicBaseUrl(req: FastifyRequest, env: Env): string {
 /** Read the manifest kid once so the sealed key matches the stream ExoPlayer will open. */
 async function alignDashClearKey(resolved: ResolvedPlayback, clearKey: string): Promise<string> {
   try {
-    const res = await fetch(resolved.mediaUrl, {
-      headers: mediaHeaders(resolved.referer, resolved.origin),
-      redirect: 'follow',
-      signal: AbortSignal.timeout(8_000),
-    });
+    const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
       return clearKey;

@@ -6,6 +6,7 @@ import { presentChannelPlayback } from './present.js';
 import { resolvePlaybackSource } from './resolve.js';
 import { alignClearKeyToMpd, rewriteHls, rewriteMpd } from './rewrite.js';
 import { signPlaybackToken, verifyPlaybackToken } from './token.js';
+import { mediaHeaderAttempts } from './upstream.js';
 
 const secret = 'test-playback-secret-0123456789abcdef';
 
@@ -102,5 +103,17 @@ assert.equal(
   ),
   'c31df160-0afc-3379-9eca-c543331803f2:aabb',
 );
+
+const bare = mediaHeaderAttempts('', '');
+assert.equal(bare.length, 2);
+assert.equal(bare[0]['User-Agent'], 'ExoPlayer');
+assert.equal('Referer' in bare[0], false);
+assert.equal('Origin' in bare[0], false);
+assert.equal(bare[1]['User-Agent'].includes('Chrome'), true);
+const withGateway = mediaHeaderAttempts('https://nur.test/', 'https://nur.test');
+assert.equal(withGateway[0]['User-Agent'], 'ExoPlayer');
+assert.equal('Referer' in withGateway[0], false);
+assert.equal(withGateway[1].Referer, 'https://nur.test/');
+assert.equal(withGateway.some((h) => 'X-Requested-With' in h || 'nv-authorizations' in h), false);
 
 console.log('playback tests ok');

@@ -239,10 +239,17 @@ export async function registerPlaybackProxyRoutes(
       const base = publicBaseUrl(req, env);
       reply.header('Cache-Control', 'no-store');
       if (kind === 'dash') {
-        // Relative segments stay on the CDN directory. Proxying every live
-        // chunk through this API keeps ExoPlayer in BUFFERING.
+        // Segments go through this API. The installed app then never talks to
+        // the CDN, so a header fix here plays on every phone without an update.
+        const dash = signPlaybackToken(secret, {
+          typ: 'dash',
+          b: directoryOf(resolved.mediaUrl),
+          r: resolved.referer || undefined,
+          o: resolved.origin || undefined,
+          exp: tokenExpiry(),
+        });
         const rewritten = rewriteMpd(text, {
-          baseUrl: directoryOf(resolved.mediaUrl),
+          baseUrl: `${base}/api/playback/dash/${dash}/`,
           relay: (absolute) => relayLink(base, secret, absolute, resolved),
           drm: resolved.drm,
           maxHeight: heightCap(resolved.drm),

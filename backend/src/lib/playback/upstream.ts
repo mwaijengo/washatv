@@ -5,11 +5,32 @@ const CHROME_UA =
 const EXO_UA = 'ExoPlayer';
 const MEDIA_TIMEOUT_MS = 120_000;
 
-export function mediaHeaders(referer: string, origin: string, userAgent = EXO_UA): Record<string, string> {
-  const headers: Record<string, string> = {
-    'User-Agent': userAgent,
-    Accept: '*/*',
+function bare(userAgent: string): Record<string, string> {
+  return { 'User-Agent': userAgent, Accept: '*/*' };
+}
+
+/**
+ * Header attempts for a CDN fetch. Media never gets `X-Requested-With` or
+ * `nv-authorizations`. Many CDNs reject a Referer on the first try and accept
+ * ExoPlayer alone; others reject ExoPlayer until the gateway Referer is set.
+ * The phone does not choose these. Installed apps only call this API.
+ */
+export function mediaHeaderAttempts(referer: string, origin: string): Record<string, string>[] {
+  const withContext = (userAgent: string): Record<string, string> => {
+    const headers = bare(userAgent);
+    if (referer) headers.Referer = referer;
+    if (origin) headers.Origin = origin;
+    return headers;
   };
+  const attempts = [bare(EXO_UA)];
+  if (referer || origin) attempts.push(withContext(EXO_UA));
+  attempts.push(withContext(CHROME_UA));
+  if (referer || origin) attempts.push(bare(CHROME_UA));
+  return attempts;
+}
+
+export function mediaHeaders(referer: string, origin: string, userAgent = EXO_UA): Record<string, string> {
+  const headers = bare(userAgent);
   if (referer) headers.Referer = referer;
   if (origin) headers.Origin = origin;
   return headers;
@@ -20,18 +41,18 @@ export async function fetchUpstream(
   referer: string,
   origin: string,
 ): Promise<Response> {
-  const first = await fetch(url, {
-    headers: mediaHeaders(referer, origin, EXO_UA),
-    redirect: 'follow',
-    signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS),
-  });
-  if (first.status !== 403) return first;
-  await first.body?.cancel().catch(() => undefined);
-  return fetch(url, {
-    headers: mediaHeaders(referer, origin, CHROME_UA),
-    redirect: 'follow',
-    signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS),
-  });
+  const attempts = mediaHeaderAttempts(referer, origin);
+  let last: Response | null = null;
+  for (const headers of attempts) {
+    if (last) await last.body?.cancel().catch(() => undefined);
+    last = await fetch(url, {
+      headers,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS),
+    });
+    if (last.status !== 401 && last.status !== 403) return last;
+  }
+  return last as Response;
 }
 
 /** Pipe an upstream body. A mid-stream error closes the client response instead of crashing the process. */
