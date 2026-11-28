@@ -3,9 +3,18 @@ package com.washatv.player
 /** Viewer playback prefs pushed from Flutter settings (quality, zoom, data saver). */
 data class PlaybackPreferences(
     val dataSaver: Boolean = false,
-    val defaultQuality: String = "",
+    val defaultQuality: String = "480p",
     val videoZoomMode: String = "fit",
 ) {
+    /** True when Mipangilio named a size. Auto and an empty value stay adaptive. */
+    fun pinsQuality(): Boolean {
+        if (dataSaver) return true
+        return when (defaultQuality.lowercase().trim()) {
+            "", "auto" -> false
+            else -> maxVideoHeight() != Int.MAX_VALUE
+        }
+    }
+
     fun maxVideoHeight(): Int {
         if (dataSaver) return 360
         return when (defaultQuality.lowercase().trim()) {
@@ -14,7 +23,6 @@ data class PlaybackPreferences(
             "480p", "480" -> 480
             "720p", "720" -> 720
             "1080p", "1080" -> 1080
-            "auto", "" -> Int.MAX_VALUE
             else -> Int.MAX_VALUE
         }
     }

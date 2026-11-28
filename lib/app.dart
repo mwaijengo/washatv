@@ -1650,9 +1650,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       final settings = AppSettingsService.instance;
       await NativeAndroidPlayer.syncUserPlaybackSettings(
         dataSaver: settings.settings.dataSaver,
-        defaultQuality: settings.resolvePlaybackQuality(
-          serverDefault: 'AUTO',
-        ),
+        defaultQuality: settings.resolvePlaybackQuality(),
         videoZoomMode: settings.settings.videoZoom.nativeMode,
       );
     } catch (_) {}

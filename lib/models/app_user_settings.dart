@@ -27,7 +27,8 @@ enum VideoQualityPreference {
   static VideoQualityPreference fromStored(String? raw) {
     return VideoQualityPreference.values.firstWhere(
       (e) => e.name == raw || e.apiValue == raw,
-      orElse: () => VideoQualityPreference.auto,
+      // Nothing saved yet: 480p is the default.
+      orElse: () => VideoQualityPreference.q480,
     );
   }
 }
@@ -105,7 +106,7 @@ enum ChannelDisplayStyle {
 
 class AppUserSettings {
   const AppUserSettings({
-    this.videoQuality = VideoQualityPreference.auto,
+    this.videoQuality = VideoQualityPreference.q480,
     this.playerType = PlayerTypePreference.auto,
     this.videoZoom = VideoZoomPreference.fit,
     this.channelDisplay = ChannelDisplayStyle.scroll,

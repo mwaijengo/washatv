@@ -1,6 +1,7 @@
 package com.washatv.player
 
 import android.content.Context
+import android.os.Handler
 import android.util.Log
 import com.washatv.safeUrlForLogs
 import androidx.annotation.OptIn
@@ -13,20 +14,28 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import com.washatv.domain.model.DrmType
 import com.washatv.domain.model.StreamSession
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.ArrayList
 
 /**
  * Orizon TV 1.7.1 player factory (`mi1` / DirectPlay).
@@ -69,8 +78,61 @@ class OrizonPlayerFactory(private val context: Context) {
             .setTunnelingEnabled(false)
             .build()
 
-        val renderersFactory = DefaultRenderersFactory(context).apply {
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink {
+                val base = DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(false)
+                    .setAudioTrackBufferSizeProvider(SteadyAudioBuffer)
+                    .build()
+                return DiscontinuityTolerantAudioSink(base)
+            }
+
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: Handler,
+                eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: ArrayList<Renderer>,
+            ) {
+                out.add(
+                    object : MediaCodecVideoRenderer(
+                        context,
+                        mediaCodecSelector,
+                        allowedVideoJoiningTimeMs,
+                        enableDecoderFallback,
+                        eventHandler,
+                        eventListener,
+                        MAX_DROPPED_VIDEO_FRAMES_TO_NOTIFY,
+                    ) {
+                        override fun shouldDropBuffersToKeyframe(
+                            earlyUs: Long,
+                            elapsedRealtimeUs: Long,
+                            isLastBuffer: Boolean,
+                        ): Boolean = false
+
+                        override fun shouldDropOutputBuffer(
+                            earlyUs: Long,
+                            elapsedRealtimeUs: Long,
+                            isLastBuffer: Boolean,
+                        ): Boolean {
+                            if (earlyUs > -LATE_FRAME_GRACE_US) return false
+                            return super.shouldDropOutputBuffer(earlyUs, elapsedRealtimeUs, isLastBuffer)
+                        }
+                    },
+                )
+            }
+        }.apply {
             setEnableDecoderFallback(true)
+            setEnableAudioTrackPlaybackParams(false)
+            setAllowedVideoJoiningTimeMs(VIDEO_JOIN_MS)
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         }
 
@@ -86,6 +148,8 @@ class OrizonPlayerFactory(private val context: Context) {
             .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setHandleAudioBecomingNoisy(true)
+            // Switching the display refresh rate mid-stream makes the picture hitch.
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
@@ -106,7 +170,7 @@ class OrizonPlayerFactory(private val context: Context) {
         }
         val keyCount = session.drmData.keys?.size ?: 0
         Log.i(TAG, "drm=${session.drmType} keys=$keyCount format=$format url=${safeUrlForLogs(url)}")
-        applyDrmHeightCap(player, session)
+        applyPlaybackQuality(player, session)
         if (format == Format.HLS) {
             HlsPlaylistStitcher.reset()
         }
@@ -208,6 +272,16 @@ class OrizonPlayerFactory(private val context: Context) {
             Format.HLS -> HlsMediaSource.Factory(dataSource)
                 .setAllowChunklessPreparation(true)
                 .setLoadErrorHandlingPolicy(retries)
+                // Live bridges publish in bursts. The default (3.5 target durations without a new
+                // segment) throws PlaylistStuckException and the player restarts with a loading spinner.
+                .setPlaylistTrackerFactory { dataSourceFactory, policy, parserFactory ->
+                    DefaultHlsPlaylistTracker(
+                        dataSourceFactory,
+                        policy,
+                        parserFactory,
+                        PLAYLIST_STUCK_TARGET_DURATION_COEFFICIENT,
+                    )
+                }
             Format.PROGRESSIVE -> ProgressiveMediaSource.Factory(dataSource)
                 .setLoadErrorHandlingPolicy(retries)
             Format.GATEWAY -> throw IllegalArgumentException("Gateway URL must use WebView")
@@ -229,8 +303,8 @@ class OrizonPlayerFactory(private val context: Context) {
                 },
             )
         if (format == Format.HLS || format == Format.DASH) {
-            // Keep speed at 1x. Catching the live edge by speeding up is what
-            // makes the sound scratch and the picture pause.
+            // Sit inside the live window and lock 1x. Speeding up to catch the
+            // edge is what scratches the sound and pauses the picture.
             val target = if (format == Format.HLS) HLS_LIVE_TARGET_OFFSET_MS else DASH_LIVE_TARGET_OFFSET_MS
             val min = if (format == Format.HLS) HLS_LIVE_MIN_OFFSET_MS else DASH_LIVE_MIN_OFFSET_MS
             val max = if (format == Format.HLS) HLS_LIVE_MAX_OFFSET_MS else DASH_LIVE_MAX_OFFSET_MS
@@ -336,20 +410,31 @@ class OrizonPlayerFactory(private val context: Context) {
             .toByteArray(Charsets.UTF_8)
     }
 
-    private fun applyDrmHeightCap(player: ExoPlayer, session: StreamSession) {
+    private fun applyPlaybackQuality(player: ExoPlayer, session: StreamSession) {
         val selector = player.trackSelector as? DefaultTrackSelector ?: return
-        val userCap = PlaybackPreferences.current().maxVideoHeight()
+        val prefs = PlaybackPreferences.current()
         val drmCap = when (session.drmType) {
             // Widevine secure decode often stays black above 480p. ClearKey is safe at 720p.
             DrmType.WIDEVINE, DrmType.WIDEVINE_L1, DrmType.WIDEVINE_L3 -> 480
             DrmType.CLEARKEY -> 720
             else -> Int.MAX_VALUE
         }
-        val cap = minOf(userCap, drmCap)
-        selector.parameters = selector.parameters
+        val cap = minOf(prefs.maxVideoHeight(), drmCap)
+        val pinned = prefs.pinsQuality()
+        val selection = selector.parameters
             .buildUpon()
             .setMaxVideoSize(Int.MAX_VALUE, cap)
-            .build()
+            .setExceedVideoConstraintsIfNecessary(true)
+            .setAllowVideoNonSeamlessAdaptiveness(false)
+            // One size for the whole program. Climbing 360 → 720 is the hitch.
+            .setForceHighestSupportedBitrate(true)
+        if (pinned && cap < Int.MAX_VALUE) {
+            selection.setMinVideoSize(0, cap)
+        } else {
+            selection.setMinVideoSize(0, 0)
+        }
+        selector.parameters = selection.build()
+        Log.i(TAG, "quality cap=$cap pinned=$pinned choice=${prefs.defaultQuality}")
     }
 
     /** Playlist and segment GETs. Never includes license-only `nv-authorizations`. */
@@ -386,17 +471,60 @@ class OrizonPlayerFactory(private val context: Context) {
         private const val TAG = "OrizonPlayerFactory"
         private const val MIN_BUFFER_MS = 20_000
         private const val MAX_BUFFER_MS = 50_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 8_000
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 12_000
+        // First picture after a short cushion. The 20s minimum keeps filling after that.
+        private const val BUFFER_FOR_PLAYBACK_MS = 2_500
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 6_500
         private const val BACK_BUFFER_MS = 0
-        // Short live window. A far target sits on the oldest segment, and the next
-        // playlist update drops it, which ExoPlayer reports as a playlist reset.
-        private const val HLS_LIVE_TARGET_OFFSET_MS = 8_000L
-        private const val HLS_LIVE_MIN_OFFSET_MS = 4_000L
-        private const val HLS_LIVE_MAX_OFFSET_MS = 20_000L
-        private const val DASH_LIVE_TARGET_OFFSET_MS = 20_000L
-        private const val DASH_LIVE_MIN_OFFSET_MS = 12_000L
-        private const val DASH_LIVE_MAX_OFFSET_MS = 35_000L
-        private const val LOAD_ERROR_RETRY_COUNT = 3
+        // Sit well behind the live edge so a late playlist or segment is absorbed by the buffer.
+        private const val HLS_LIVE_TARGET_OFFSET_MS = 20_000L
+        private const val HLS_LIVE_MIN_OFFSET_MS = 10_000L
+        private const val HLS_LIVE_MAX_OFFSET_MS = 40_000L
+        private const val PLAYLIST_STUCK_TARGET_DURATION_COEFFICIENT = 10.0
+        private const val DASH_LIVE_TARGET_OFFSET_MS = 35_000L
+        private const val DASH_LIVE_MIN_OFFSET_MS = 20_000L
+        private const val DASH_LIVE_MAX_OFFSET_MS = 50_000L
+        private const val LOAD_ERROR_RETRY_COUNT = 6
+        private const val MAX_DROPPED_VIDEO_FRAMES_TO_NOTIFY = 50
+        private const val VIDEO_JOIN_MS = 15_000L
+        private const val LATE_FRAME_GRACE_US = 2_500_000L
     }
+}
+
+/** Keeps a short queue of audio so a device stall does not click. */
+@OptIn(UnstableApi::class)
+private object SteadyAudioBuffer : DefaultAudioSink.AudioTrackBufferSizeProvider {
+    override fun getBufferSizeInBytes(
+        minBufferSizeInBytes: Int,
+        encoding: Int,
+        outputMode: Int,
+        pcmFrameSize: Int,
+        sampleRate: Int,
+        bitrate: Int,
+        maxAudioTrackPlaybackSpeed: Double,
+    ): Int {
+        val recommended = DefaultAudioSink.AudioTrackBufferSizeProvider.DEFAULT.getBufferSizeInBytes(
+            minBufferSizeInBytes,
+            encoding,
+            outputMode,
+            pcmFrameSize,
+            sampleRate,
+            bitrate,
+            maxAudioTrackPlaybackSpeed,
+        )
+        val cushion = if (pcmFrameSize > 0 && sampleRate > 0) {
+            (sampleRate.toLong() * pcmFrameSize * CUSHION_MS / 1_000L)
+                .coerceIn(0L, Int.MAX_VALUE.toLong())
+                .toInt()
+        } else {
+            minBufferSizeInBytes
+        }
+        val chosen = maxOf(recommended, cushion, minBufferSizeInBytes)
+        if (pcmFrameSize > 0 && sampleRate > 0) {
+            val ms = chosen.toLong() * 1_000L / (sampleRate.toLong() * pcmFrameSize)
+            Log.i("WashaAudio", "track buffer ${chosen} bytes (~${ms}ms)")
+        }
+        return chosen
+    }
+
+    private const val CUSHION_MS = 6_000L
 }

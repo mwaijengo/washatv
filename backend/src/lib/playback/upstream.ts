@@ -5,6 +5,13 @@ const CHROME_UA =
 const EXO_UA = 'ExoPlayer';
 const EMBED_PACKAGE = 'com.washatv';
 const MEDIA_TIMEOUT_MS = 20_000;
+/** A live playlist that takes longer than this is stale anyway; fail fast so the player asks again. */
+const PLAYLIST_TIMEOUT_MS = 10_000;
+
+function isPlaylist(url: string): boolean {
+  const path = url.split('?')[0]?.split('#')[0]?.toLowerCase() ?? '';
+  return path.endsWith('.m3u8') || path.endsWith('.m3u') || path.endsWith('.mpd');
+}
 const BARE_HOST_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** Hosts that 403 when Referer/Origin are present (cdn77 Azam). */
@@ -164,7 +171,7 @@ async function raceAttempts(url: string, attempts: HeaderAttempt[]): Promise<Res
   const controllers = attempts.map(() => new AbortController());
   const timer = setTimeout(() => {
     for (const controller of controllers) controller.abort();
-  }, MEDIA_TIMEOUT_MS);
+  }, isPlaylist(url) ? PLAYLIST_TIMEOUT_MS : MEDIA_TIMEOUT_MS);
   let pending = attempts.length;
   let settled = false;
   let fallback: Response | null = null;

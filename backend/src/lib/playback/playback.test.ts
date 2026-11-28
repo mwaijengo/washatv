@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { presentChannelPlayback } from './present.js';
 import { normalizeHeaderHint, resolvePlaybackSource } from './resolve.js';
 import { alignClearKeyToMpd, directoryUrl, rewriteHls, rewriteMpd } from './rewrite.js';
-import { shortRelative, slotId } from './slots.js';
+import { loadSlot, saveSlots, shortRelative, slotId } from './slots.js';
 import { signPlaybackToken, verifyPlaybackToken } from './token.js';
 import { mediaHeaderAttempts } from './upstream.js';
 
@@ -202,5 +202,33 @@ assert.equal(seen[0].Origin, 'https://sokamax.live');
 assert.equal(seen[0].Referer, 'https://sokamax.live/');
 assert.equal(viaGateway?.referer, 'https://sokamax.live/');
 assert.equal(viaGateway?.mediaUrl, 'https://cdn.test/live9.m3u8');
+
+// Slots: a live playlist lists the same segments again and again. Only new ones may hit the database,
+// and a segment request for a known slot must not query at all.
+let dbCalls = 0;
+const fakePool = {
+  query: async (sql: string) => {
+    dbCalls += 1;
+    return { rowCount: 0, rows: [], command: sql.slice(0, 6) };
+  },
+} as unknown as Parameters<typeof saveSlots>[0];
+const seg = (n: number) => ({
+  id: slotId(secret, 'file', `https://cdn.test/seg${n}.ts`, ''),
+  kind: 'file' as const,
+  url: `https://cdn.test/seg${n}.ts`,
+  referer: '',
+  origin: '',
+});
+await saveSlots(fakePool, [seg(1), seg(2), seg(3)]);
+const afterFirst = dbCalls;
+assert.equal(afterFirst > 0, true);
+await saveSlots(fakePool, [seg(1), seg(2), seg(3)]);
+assert.equal(dbCalls, afterFirst);
+await saveSlots(fakePool, [seg(2), seg(3), seg(4)]);
+assert.equal(dbCalls, afterFirst + 1);
+const before = dbCalls;
+assert.equal((await loadSlot(fakePool, seg(4).id))?.url, 'https://cdn.test/seg4.ts');
+assert.equal(dbCalls, before);
+assert.equal(await loadSlot(fakePool, 'unknown-id'), null);
 
 console.log('playback tests ok');

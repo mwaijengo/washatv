@@ -76,7 +76,7 @@ class WebViewEngine(
         currentSession = streamSession
         playbackStarted = false
         playbackApisInjected = false
-        userPickedQuality = false
+        applySavedQuality()
         preferredAudioLanguage = normalizeAudioLanguage(streamSession.preferredAudioLanguage)
         lastLoadedAudioLanguage = preferredAudioLanguage
         cancelPendingRunnables()
@@ -301,6 +301,24 @@ class WebViewEngine(
     fun stop() {
         webView?.stopLoading()
         webView?.loadUrl("about:blank")
+    }
+
+    private fun applySavedQuality() {
+        val prefs = PlaybackPreferences.current()
+        val saved = if (prefs.dataSaver) {
+            StreamQuality.QUALITY_360P
+        } else {
+            when (prefs.defaultQuality.lowercase().trim()) {
+                "240p", "240" -> StreamQuality.QUALITY_240P
+                "360p", "360" -> StreamQuality.QUALITY_360P
+                "480p", "480" -> StreamQuality.QUALITY_480P
+                "720p", "720" -> StreamQuality.QUALITY_720P
+                "1080p", "1080" -> StreamQuality.QUALITY_1080P
+                else -> StreamQuality.AUTO
+            }
+        }
+        selectedQuality = saved
+        userPickedQuality = true
     }
 
     fun setQuality(quality: StreamQuality, fromUser: Boolean = true) {

@@ -133,10 +133,10 @@ class StorageService {
   static const _pendingPayNameKey = 'washatvPendingPayName';
   static const _pendingPayPlanKey = 'washatvPendingPayPlan';
 
-  /// Okoa bando (data saver) — default ON (360p cap).
+  /// Okoa bando (data saver) — OFF until the viewer turns it on (it caps playback at 360p).
   Future<bool> getDataSaverEnabled() async {
     final p = await SharedPreferences.getInstance();
-    return p.getBool(_dataSaverKey) ?? true;
+    return p.getBool(_dataSaverKey) ?? false;
   }
 
   Future<void> setDataSaverEnabled(bool value) async {

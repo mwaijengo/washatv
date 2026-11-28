@@ -84,9 +84,7 @@ class PlaybackOrchestrator {
 
     if (NativeAndroidPlayer.supported) {
       final dataSaver = userSettings.settings.dataSaver;
-      final defaultQuality = userSettings.resolvePlaybackQuality(
-        serverDefault: policy.defaultQuality,
-      );
+      final defaultQuality = userSettings.resolvePlaybackQuality();
       unawaited(_syncUserPlaybackSettings());
       await NativeAndroidPlayer.open(
         url: url,
@@ -132,9 +130,7 @@ class PlaybackOrchestrator {
           playbackToken: token,
           playbackMode: effectiveFlutterMode,
           audioLanguage: audioLanguage,
-          defaultQuality: userSettings.resolvePlaybackQuality(
-            serverDefault: policy.defaultQuality,
-          ),
+          defaultQuality: userSettings.resolvePlaybackQuality(),
         ),
       ),
     );
@@ -210,9 +206,7 @@ class PlaybackOrchestrator {
       final settings = AppSettingsService.instance;
       await NativeAndroidPlayer.syncUserPlaybackSettings(
         dataSaver: settings.settings.dataSaver,
-        defaultQuality: settings.resolvePlaybackQuality(
-          serverDefault: _globalPolicy.defaultQuality,
-        ),
+        defaultQuality: settings.resolvePlaybackQuality(),
         videoZoomMode: settings.settings.videoZoom.nativeMode,
       );
     } catch (e) {

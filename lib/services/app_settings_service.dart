@@ -73,12 +73,11 @@ class AppSettingsService extends ChangeNotifier {
     );
   }
 
-  String resolvePlaybackQuality({required String serverDefault}) {
+  /// The viewer's Mipangilio choice. Auto plays the best picture the stream
+  /// allows. A saved 240p–1080p is used as-is. Data saver stays on 360p.
+  String resolvePlaybackQuality() {
     if (_settings.dataSaver) return '360p';
-    if (_settings.videoQuality == VideoQualityPreference.auto) {
-      final s = serverDefault.trim();
-      return s.isEmpty ? 'AUTO' : s;
-    }
+    if (_settings.videoQuality == VideoQualityPreference.auto) return 'AUTO';
     return _settings.videoQuality.apiValue;
   }
 

@@ -52,13 +52,53 @@ export function isPublicMediaUrl(url: string): boolean {
   }
 }
 
+const SLOT_TTL_MS = 18 * 3600 * 1000;
+const MEMORY_SLOT_LIMIT = 20_000;
+const CLEANUP_EVERY_MS = 10 * 60 * 1000;
+
+/**
+ * Slots already written to the database, kept in memory. A live playlist refresh lists the same
+ * segments again every few seconds, and every segment request looks one up. Serving both from
+ * memory keeps Postgres out of the hot path, so playlists and segments no longer wait on it.
+ */
+const known = new Map<string, { slot: PlaybackSlot; exp: number }>();
+let lastCleanup = 0;
+
+function remember(slot: PlaybackSlot) {
+  if (known.size >= MEMORY_SLOT_LIMIT) {
+    const now = Date.now();
+    for (const [id, item] of known) if (item.exp <= now) known.delete(id);
+    // Still full: drop the oldest entries (Map keeps insertion order).
+    for (const id of known.keys()) {
+      if (known.size < MEMORY_SLOT_LIMIT * 0.9) break;
+      known.delete(id);
+    }
+  }
+  known.delete(slot.id);
+  known.set(slot.id, { slot, exp: Date.now() + SLOT_TTL_MS });
+}
+
+function sameSlot(a: PlaybackSlot, b: PlaybackSlot): boolean {
+  return a.url === b.url && a.referer === b.referer && a.origin === b.origin && a.kind === b.kind;
+}
+
 export async function saveSlots(pool: DbPool, slots: PlaybackSlot[]): Promise<void> {
   const unique = [...new Map(slots.map((slot) => [slot.id, slot])).values()];
   if (!unique.length) return;
-  await pool.query(`DELETE FROM playback_slots WHERE expires_at < now()`);
+  // Only slots the database has not seen yet need a write. On a live playlist that is usually one segment.
+  const fresh = unique.filter((slot) => {
+    const hit = known.get(slot.id);
+    return !hit || hit.exp <= Date.now() || !sameSlot(hit.slot, slot);
+  });
+  if (!fresh.length) return;
+  const now = Date.now();
+  if (now - lastCleanup > CLEANUP_EVERY_MS) {
+    lastCleanup = now;
+    await pool.query(`DELETE FROM playback_slots WHERE expires_at < now()`).catch(() => undefined);
+  }
   const chunkSize = 40;
-  for (let i = 0; i < unique.length; i += chunkSize) {
-    const chunk = unique.slice(i, i + chunkSize);
+  for (let i = 0; i < fresh.length; i += chunkSize) {
+    const chunk = fresh.slice(i, i + chunkSize);
     const values: unknown[] = [];
     const rows = chunk.map((slot, index) => {
       const base = index * 5;
@@ -75,10 +115,14 @@ export async function saveSlots(pool: DbPool, slots: PlaybackSlot[]): Promise<vo
          expires_at = EXCLUDED.expires_at`,
       values,
     );
+    // Remember only after the write succeeded, so memory never claims more than the database holds.
+    for (const slot of chunk) remember(slot);
   }
 }
 
 export async function loadSlot(pool: DbPool, id: string): Promise<PlaybackSlot | null> {
+  const hit = known.get(id);
+  if (hit && hit.exp > Date.now()) return isPublicMediaUrl(hit.slot.url) ? hit.slot : null;
   const found = await pool.query(
     `SELECT id, kind, url, referer, origin
      FROM playback_slots
@@ -88,5 +132,6 @@ export async function loadSlot(pool: DbPool, id: string): Promise<PlaybackSlot |
   if (!found.rowCount) return null;
   const row = found.rows[0] as PlaybackSlot;
   if ((row.kind !== 'file' && row.kind !== 'dir') || !isPublicMediaUrl(row.url)) return null;
+  remember(row);
   return row;
 }

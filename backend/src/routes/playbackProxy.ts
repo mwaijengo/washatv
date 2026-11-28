@@ -70,8 +70,10 @@ async function sendUpstream(reply: FastifyReply, res: Response, contentType: str
   if (res.status === 206) reply.code(206);
   const contentRange = res.headers.get('content-range');
   if (contentRange) reply.header('Content-Range', contentRange);
+  // fetch() already unzips the body, so a gzip/br Content-Length would be shorter than what we send
+  // and the player would receive a cut-off segment (broken picture, scratchy sound).
   const length = res.headers.get('content-length');
-  if (length) reply.header('Content-Length', length);
+  if (length && !res.headers.get('content-encoding')) reply.header('Content-Length', length);
   reply.header('Accept-Ranges', 'bytes');
   reply.header('Cache-Control', 'no-store');
   reply.type(contentType);
