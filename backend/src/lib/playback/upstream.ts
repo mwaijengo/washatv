@@ -58,9 +58,23 @@ function tokenReferer(rawUrl: string): { referer: string; origin: string } | nul
 
 export type HeaderAttempt = { headers: Record<string, string>; bare: boolean };
 
+/** The media host's own origin. Many CDNs only accept requests that look like they came from their own page. */
+function selfReferer(url: string): { referer: string; origin: string } | null {
+  try {
+    const uri = new URL(url);
+    if (uri.protocol !== 'http:' && uri.protocol !== 'https:') return null;
+    const origin = `${uri.protocol}//${uri.host}`;
+    return { referer: `${origin}/`, origin };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Same order EaMax uses: full ExoPlayer, full browser, then the same pair
  * without Referer/Origin/`X-Requested-With`. Package header is only for `.php`.
+ * When no Referer is known (plain .mpd/.m3u8 channels) or the known one is
+ * rejected, the same pair is also tried with the media host as Referer/Origin.
  * `nv-authorizations` is never sent on media.
  */
 export function mediaHeaderAttempts(
@@ -72,23 +86,34 @@ export function mediaHeaderAttempts(
   const token = tokenReferer(url);
   const ref = token?.referer || referer;
   const ori = token?.origin || origin;
+  const own = selfReferer(url);
   const php = /\.php(\?|#|\/|$)/i.test(url);
-  const build = (userAgent: string, bare: boolean): Record<string, string> => {
+  const build = (
+    userAgent: string,
+    bare: boolean,
+    pair: { referer: string; origin: string } | null,
+  ): Record<string, string> => {
     const headers: Record<string, string> = { 'User-Agent': userAgent, Accept: '*/*' };
     if (!bare) {
-      if (ref) headers.Referer = ref;
-      if (ori) headers.Origin = ori;
+      if (pair?.referer) headers.Referer = pair.referer;
+      if (pair?.origin) headers.Origin = pair.origin;
       if (php) headers['X-Requested-With'] = EMBED_PACKAGE;
     }
     if (range) headers.Range = range;
     return headers;
   };
-  const plan: HeaderAttempt[] = [
-    { headers: build(EXO_UA, false), bare: false },
-    { headers: build(CHROME_UA, false), bare: false },
-    { headers: build(EXO_UA, true), bare: true },
-    { headers: build(CHROME_UA, true), bare: true },
-  ];
+  const known = ref || ori ? { referer: ref, origin: ori } : null;
+  const plan: HeaderAttempt[] = [];
+  if (known) {
+    plan.push({ headers: build(EXO_UA, false, known), bare: false });
+    plan.push({ headers: build(CHROME_UA, false, known), bare: false });
+  }
+  plan.push({ headers: build(EXO_UA, true, null), bare: true });
+  plan.push({ headers: build(CHROME_UA, true, null), bare: true });
+  if (own) {
+    plan.push({ headers: build(EXO_UA, false, own), bare: false });
+    plan.push({ headers: build(CHROME_UA, false, own), bare: false });
+  }
   const seen = new Set<string>();
   const unique = plan.filter((item) => {
     const key = JSON.stringify(item.headers);
@@ -108,7 +133,8 @@ export function mediaHeaders(referer: string, origin: string, userAgent = EXO_UA
 }
 
 function attemptKey(attempt: HeaderAttempt): string {
-  return `${attempt.bare ? 'bare' : 'full'}|${attempt.headers['User-Agent']}|${attempt.headers['X-Requested-With'] ?? ''}`;
+  const h = attempt.headers;
+  return `${attempt.bare ? 'bare' : 'full'}|${h['User-Agent']}|${h['X-Requested-With'] ?? ''}|${h.Referer ?? ''}|${h.Origin ?? ''}`;
 }
 
 function rememberedAttempt(url: string, attempts: HeaderAttempt[]): HeaderAttempt | null {
@@ -183,6 +209,25 @@ async function raceAttempts(url: string, attempts: HeaderAttempt[]): Promise<Res
   } finally {
     clearTimeout(timer);
   }
+}
+
+const PRIMED_TTL_MS = 8_000;
+const primed = new Map<string, { text: string; exp: number }>();
+
+/** Keep a just-downloaded manifest for a few seconds so the first player request skips the CDN. */
+export function primeManifest(url: string, text: string) {
+  const now = Date.now();
+  for (const [key, item] of primed) if (item.exp <= now) primed.delete(key);
+  if (primed.size > 200) primed.clear();
+  primed.set(url, { text, exp: now + PRIMED_TTL_MS });
+}
+
+/** One-shot: the manifest is handed over once, so a live stream never reuses a stale copy. */
+export function takePrimedManifest(url: string): string | null {
+  const item = primed.get(url);
+  if (!item) return null;
+  primed.delete(url);
+  return item.exp > Date.now() ? item.text : null;
 }
 
 export async function fetchUpstream(

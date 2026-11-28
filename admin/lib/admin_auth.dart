@@ -13,9 +13,14 @@ const adminSessionLifetime = Duration(hours: 24);
 /// Admin session handling: sign in with the password only; the session lasts 24 hours.
 ///
 /// The JWT is kept on the device together with the login time. [hasSession] turns false the
-/// moment the 24 hours (or the JWT's own `exp`, whichever is earlier) are over, and the
-/// dashboard then returns to the password screen. The server rejects the token as well, so
-/// changing the phone clock cannot extend a session.
+/// moment the 24 hours are over, and the dashboard then returns to the password screen.
+/// The end time is measured on the phone's own clock from the moment of login, never compared
+/// with the server's JWT `exp` (a phone clock that is hours off would otherwise log the admin
+/// out early). The server still rejects the token after 24 hours, so a changed clock cannot
+/// extend a session.
+///
+/// A single `401`/`403` from some request never logs out by itself: [verifyWithServer] asks the
+/// server first and only a confirmed `401` ends the session.
 class AdminAuth extends ChangeNotifier {
   AdminAuth({String? apiBase})
       : apiBase = normalizeApiBase(
@@ -60,13 +65,10 @@ class AdminAuth extends ChangeNotifier {
   /// True only while a stored JWT exists and the 24 hours have not passed.
   bool get hasSession => _jwt.isNotEmpty && !isExpired;
 
-  /// When the current session ends (earliest of login + 24h and the JWT `exp`).
+  /// When the current session ends: login time + 24 hours.
   DateTime? get expiresAt {
     if (_jwt.isEmpty) return null;
-    final byLogin = (_loginAt ?? DateTime.fromMillisecondsSinceEpoch(0)).add(adminSessionLifetime);
-    final byJwt = _jwtExpiry(_jwt);
-    if (byJwt != null && byJwt.isBefore(byLogin)) return byJwt;
-    return byLogin;
+    return (_loginAt ?? DateTime.fromMillisecondsSinceEpoch(0)).add(adminSessionLifetime);
   }
 
   bool get isExpired {
@@ -102,6 +104,36 @@ class AdminAuth extends ChangeNotifier {
     if (_jwt.isEmpty || !isExpired) return false;
     await logout(expired: true);
     return true;
+  }
+
+  /// Asks the server whether the stored token is still accepted.
+  ///
+  /// Only a repeated `401` counts as [SessionVerdict.rejected]; the session is then ended.
+  /// Network errors, timeouts, `403` (blocked network / permission) and server errors never
+  /// log out, so a bad connection or one failed request cannot throw the admin out.
+  Future<SessionVerdict> verifyWithServer() async {
+    if (_jwt.isEmpty) return SessionVerdict.rejected;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final res = await http
+            .get(Uri.parse('$apiBase/api/v1/admin/meta/version'), headers: headers())
+            .timeout(const Duration(seconds: 12));
+        if (res.statusCode >= 200 && res.statusCode < 300) return SessionVerdict.valid;
+        if (res.statusCode == 401) {
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 700));
+            continue;
+          }
+          await logout(expired: true);
+          return SessionVerdict.rejected;
+        }
+        return SessionVerdict.unknown;
+      } catch (err) {
+        if (kDebugMode) debugPrint('AdminAuth.verifyWithServer: $err');
+        return SessionVerdict.unknown;
+      }
+    }
+    return SessionVerdict.unknown;
   }
 
   Map<String, String> headers({String contentType = ''}) {
@@ -182,17 +214,6 @@ class AdminAuth extends ChangeNotifier {
     return null;
   }
 
-  static DateTime? _jwtExpiry(String token) {
-    try {
-      final parts = token.split('.');
-      if (parts.length != 3) return null;
-      final payload = utf8.decode(base64Url.decode(base64Url.normalize(parts[1])));
-      final exp = (jsonDecode(payload) as Map<String, dynamic>)['exp'];
-      if (exp is num) return DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000);
-    } catch (_) {}
-    return null;
-  }
-
   Future<void> _clear(SharedPreferences sp) async {
     await sp.remove(_prefsJwt);
     await sp.remove(_prefsLoginAt);
@@ -208,4 +229,16 @@ class AdminAuth extends ChangeNotifier {
     _endedByExpiry = expired;
     notifyListeners();
   }
+}
+
+/// Result of [AdminAuth.verifyWithServer].
+enum SessionVerdict {
+  /// The server accepted the token.
+  valid,
+
+  /// The server refused the token twice; the session has been ended.
+  rejected,
+
+  /// The server could not say (offline, timeout, 403, 5xx). The session is kept.
+  unknown,
 }

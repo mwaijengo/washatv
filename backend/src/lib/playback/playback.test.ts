@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import { presentChannelPlayback } from './present.js';
-import { resolvePlaybackSource } from './resolve.js';
+import { normalizeHeaderHint, resolvePlaybackSource } from './resolve.js';
 import { alignClearKeyToMpd, directoryUrl, rewriteHls, rewriteMpd } from './rewrite.js';
 import { shortRelative, slotId } from './slots.js';
 import { signPlaybackToken, verifyPlaybackToken } from './token.js';
@@ -62,7 +62,7 @@ const live = rewriteMpd(
   '<MPD type="dynamic" minimumUpdatePeriod="PT2S"><Period></Period></MPD>',
   { baseUrl: 'https://cdn.test/dash/', relay: (url) => url, drm: 'none', maxHeight: 10_000 },
 );
-assert.match(live, /suggestedPresentationDelay="PT20S"/);
+assert.match(live, /suggestedPresentationDelay="PT35S"/);
 assert.match(live, /minimumUpdatePeriod="PT10S"/);
 
 const hls = rewriteHls(
@@ -138,5 +138,69 @@ assert.equal(withGateway.some((item) => 'X-Requested-With' in item.headers || 'n
 const php = mediaHeaderAttempts('https://nur.test/stream.php', 'https://nur.test/', 'https://nur.test');
 assert.equal(php[0].headers['X-Requested-With'], 'com.washatv');
 assert.equal(php.some((item) => item.bare && !('X-Requested-With' in item.headers)), true);
+
+// Plain CDN channel with no known Referer: bare first, then the CDN's own origin.
+assert.equal(bare.length, 4);
+const ownOrigin = bare.filter((item) => item.headers.Referer);
+assert.equal(ownOrigin.length, 2);
+assert.equal(ownOrigin[0].headers.Referer, 'https://cdn.test/');
+assert.equal(ownOrigin[0].headers.Origin, 'https://cdn.test');
+assert.equal(ownOrigin[0].headers['User-Agent'], 'ExoPlayer');
+assert.equal(ownOrigin[1].headers['User-Agent'].includes('Chrome'), true);
+// Gateway Referer is kept first and the CDN's own origin is added as another option.
+assert.equal(withGateway.length, 6);
+assert.equal(withGateway.some((item) => item.headers.Referer === 'https://cdn.test/'), true);
+// When the gateway and the CDN share a host the pairs collapse instead of repeating.
+const sameHost = mediaHeaderAttempts('https://nur.test/a.mpd', 'https://nur.test/', 'https://nur.test');
+assert.equal(sameHost.length, 4);
+// Ranged requests keep their Range on every attempt.
+assert.equal(
+  mediaHeaderAttempts('https://cdn.test/a.m4s', '', '', 'bytes=0-9').every((item) => item.headers.Range === 'bytes=0-9'),
+  true,
+);
+
+// Channel Referer / Origin typed in the admin app.
+assert.equal(normalizeHeaderHint({}), null);
+assert.equal(normalizeHeaderHint({ referer: '  ', origin: '' }), null);
+assert.deepEqual(normalizeHeaderHint({ referer: 'https://sokamax.live/embed/1?x=2' }), {
+  referer: 'https://sokamax.live/embed/1?x=2',
+  origin: 'https://sokamax.live',
+});
+assert.deepEqual(normalizeHeaderHint({ origin: 'https://sokamax.live/some/path' }), {
+  referer: 'https://sokamax.live/',
+  origin: 'https://sokamax.live',
+});
+assert.deepEqual(normalizeHeaderHint({ referer: 'sokamax.live' }), {
+  referer: 'https://sokamax.live/',
+  origin: 'https://sokamax.live',
+});
+assert.equal(normalizeHeaderHint({ referer: 'javascript:alert(1)' }), null);
+
+const hinted = await resolvePlaybackSource({
+  streamUrl: 'https://cdn.test/live.mpd',
+  referer: 'https://sokamax.live/embed/1',
+});
+assert.equal(hinted?.referer, 'https://sokamax.live/embed/1');
+assert.equal(hinted?.origin, 'https://sokamax.live');
+const hintedAttempts = mediaHeaderAttempts('https://cdn.test/live.mpd', hinted!.referer, hinted!.origin);
+assert.equal(hintedAttempts[0].headers.Referer, 'https://sokamax.live/embed/1');
+assert.equal(hintedAttempts[0].headers.Origin, 'https://sokamax.live');
+
+// The gateway page itself is opened with the typed Referer / Origin, and the result keeps them.
+const seen: Record<string, string>[] = [];
+const viaGateway = await resolvePlaybackSource(
+  { streamUrl: 'https://nur.test/v2/player.php?channel=9', origin: 'https://sokamax.live' },
+  (async (_url: string | URL | Request, init?: RequestInit) => {
+    seen.push((init?.headers ?? {}) as Record<string, string>);
+    return new Response(JSON.stringify({ stream_url: 'https://cdn.test/live9.m3u8' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch,
+);
+assert.equal(seen[0].Origin, 'https://sokamax.live');
+assert.equal(seen[0].Referer, 'https://sokamax.live/');
+assert.equal(viaGateway?.referer, 'https://sokamax.live/');
+assert.equal(viaGateway?.mediaUrl, 'https://cdn.test/live9.m3u8');
 
 console.log('playback tests ok');

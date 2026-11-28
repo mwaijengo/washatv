@@ -6,13 +6,15 @@ import { resolvePlaybackSource, type ResolvedPlayback } from '../lib/playback/re
 import { directoryOf, directoryUrl, rewriteHls, rewriteMpd } from '../lib/playback/rewrite.js';
 import { isPublicMediaUrl, loadSlot, saveSlots, shortRelative, slotId, type PlaybackSlot } from '../lib/playback/slots.js';
 import { signPlaybackToken, tokenExpiry, verifyPlaybackToken } from '../lib/playback/token.js';
-import { fetchUpstream, pipeUpstream } from '../lib/playback/upstream.js';
+import { fetchUpstream, pipeUpstream, takePrimedManifest } from '../lib/playback/upstream.js';
 
 type ChannelRow = {
   id: string;
   stream_url: string;
   drm: string;
   drm_clear_key: string;
+  stream_referer: string;
+  stream_origin: string;
 };
 
 function heightCap(drm: ResolvedPlayback['drm']): number {
@@ -23,7 +25,7 @@ function heightCap(drm: ResolvedPlayback['drm']): number {
 
 async function loadChannel(pool: DbPool, id: string): Promise<ChannelRow | null> {
   const ch = await pool.query(
-    `SELECT id, stream_url, drm, drm_clear_key
+    `SELECT id, stream_url, drm, drm_clear_key, stream_referer, stream_origin
      FROM channels WHERE id = $1 AND status = 'active' LIMIT 1`,
     [id],
   );
@@ -113,6 +115,8 @@ export async function registerPlaybackProxyRoutes(
       streamUrl: channel.stream_url,
       drm: channel.drm,
       clearKey: channel.drm_clear_key,
+      referer: channel.stream_referer,
+      origin: channel.stream_origin,
     });
   }
 
@@ -312,12 +316,15 @@ export async function registerPlaybackProxyRoutes(
     kind: 'dash' | 'hls',
   ) {
     try {
-      const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => undefined);
-        return reply.code(502).send({ error: 'upstream_unavailable' });
+      let text = kind === 'dash' ? takePrimedManifest(resolved.mediaUrl) : null;
+      if (text === null) {
+        const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
+          return reply.code(502).send({ error: 'upstream_unavailable' });
+        }
+        text = await res.text();
       }
-      const text = await res.text();
       const base = publicBaseUrl(req, env);
       reply.header('Cache-Control', 'no-store');
       const pending: PlaybackSlot[] = [];

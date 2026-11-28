@@ -60,6 +60,35 @@ export function isGatewayPage(url: string): boolean {
   return false;
 }
 
+/** Referer / Origin the admin typed for a channel. Either one may be left empty. */
+export type HeaderHint = { referer?: string; origin?: string };
+
+function cleanUrl(raw: string | undefined): URL | null {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  try {
+    const uri = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+    return uri.protocol === 'http:' || uri.protocol === 'https:' ? uri : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turn what the admin typed into a clean pair. A bare host such as `sokamax.live` is accepted.
+ * Origin is only scheme + host. Referer is kept as typed (path included) so a CDN that checks
+ * the exact page address still matches. One value alone fills in the other. Nothing typed → null.
+ */
+export function normalizeHeaderHint(hint: HeaderHint | undefined): { referer: string; origin: string } | null {
+  const ref = cleanUrl(hint?.referer);
+  const ori = cleanUrl(hint?.origin);
+  if (!ref && !ori) return null;
+  const base = ori ?? ref!;
+  const origin = `${base.protocol}//${base.host}`;
+  const referer = ref ? ref.toString() : `${origin}/`;
+  return { referer, origin };
+}
+
 function originOf(url: string): { origin: string; referer: string } {
   const u = new URL(url);
   const origin = `${u.protocol}//${u.host}`;
@@ -260,8 +289,11 @@ function findApiUrl(pageUrl: string, html: string): string | null {
   return next.toString();
 }
 
-const embedHeaders = (url: string): Record<string, string> => {
-  const { origin, referer } = originOf(url);
+const embedHeaders = (url: string, hint?: HeaderHint): Record<string, string> => {
+  const own = originOf(url);
+  const set = normalizeHeaderHint(hint);
+  const origin = set?.origin ?? own.origin;
+  const referer = set?.referer ?? own.referer;
   return {
     'User-Agent': CHROME_UA,
     Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
@@ -275,10 +307,11 @@ async function resolveGateway(
   pageUrl: string,
   fetchImpl: FetchLike,
   allowSibling: boolean,
+  hint?: HeaderHint,
 ): Promise<ResolvedPlayback | null> {
   const jar = new Map<string, string>();
-  const page = await getText(fetchImpl, pageUrl, embedHeaders(pageUrl), jar);
-  if (!page) return allowSibling ? sibling(pageUrl, fetchImpl) : null;
+  const page = await getText(fetchImpl, pageUrl, embedHeaders(pageUrl, hint), jar);
+  if (!page) return allowSibling ? sibling(pageUrl, fetchImpl, hint) : null;
   const trimmed = page.body.trim();
   if (trimmed.startsWith('{')) {
     const parsed = fromApiJson(trimmed, page.url);
@@ -309,14 +342,14 @@ async function resolveGateway(
   if (embedded?.clearKey || embedded?.drm === 'clearkey') return embedded;
   const api = findApiUrl(page.url, page.body);
   if (api && api !== page.url) {
-    const headers = { ...embedHeaders(api), Accept: 'application/json, text/plain, */*' };
+    const headers = { ...embedHeaders(api, hint), Accept: 'application/json, text/plain, */*' };
     const body = await getText(fetchImpl, api, headers, jar);
     if (body) {
       const parsed = fromApiJson(body.body, page.url) ?? extractEmbedded(body.body, page.url);
       if (parsed) return parsed;
     }
   } else if (api) {
-    const headers = { ...embedHeaders(api), Accept: 'application/json, text/plain, */*' };
+    const headers = { ...embedHeaders(api, hint), Accept: 'application/json, text/plain, */*' };
     const body = await getText(fetchImpl, api, headers, jar);
     if (body && body.body.trim().startsWith('{')) {
       const parsed = fromApiJson(body.body, page.url);
@@ -324,35 +357,44 @@ async function resolveGateway(
     }
   }
   if (embedded) return embedded;
-  return allowSibling ? sibling(pageUrl, fetchImpl) : null;
+  return allowSibling ? sibling(pageUrl, fetchImpl, hint) : null;
 }
 
-async function sibling(url: string, fetchImpl: FetchLike): Promise<ResolvedPlayback | null> {
+async function sibling(url: string, fetchImpl: FetchLike, hint?: HeaderHint): Promise<ResolvedPlayback | null> {
   if (!url.includes('/v1/')) return null;
   const v2 = url.replace('/v1/', '/v2/');
   if (v2 === url) return null;
-  return resolveGateway(v2, fetchImpl, false);
+  return resolveGateway(v2, fetchImpl, false, hint);
+}
+
+/** Channel Referer / Origin win over whatever the gateway page implied. */
+function withHint(resolved: ResolvedPlayback, hint: { referer: string; origin: string } | null): ResolvedPlayback {
+  if (!hint) return resolved;
+  resolved.referer = hint.referer;
+  resolved.origin = hint.origin;
+  return resolved;
 }
 
 export async function resolvePlaybackSource(
-  input: { streamUrl: string; drm?: string; clearKey?: string },
+  input: { streamUrl: string; drm?: string; clearKey?: string; referer?: string; origin?: string },
   fetchImpl: FetchLike = fetch,
 ): Promise<ResolvedPlayback | null> {
   const streamUrl = input.streamUrl.trim();
   if (!streamUrl) return null;
   const dbDrm = input.drm ?? '';
   const dbKey = input.clearKey?.trim() ?? '';
+  const hint = normalizeHeaderHint(input);
   const kind = mediaKind(streamUrl);
   if (kind && !isGatewayPage(streamUrl)) {
-    const resolved = direct(streamUrl, kind, dbDrm, dbKey);
+    const resolved = withHint(direct(streamUrl, kind, dbDrm, dbKey), hint);
     if (dbKey) resolved.drm = 'clearkey';
     return resolved;
   }
   if (!isGatewayPage(streamUrl)) {
-    return direct(streamUrl, 'file', dbDrm, dbKey);
+    return withHint(direct(streamUrl, 'file', dbDrm, dbKey), hint);
   }
 
-  const cacheKey = `${streamUrl}|${dbDrm}|${dbKey}`;
+  const cacheKey = `${streamUrl}|${dbDrm}|${dbKey}|${hint?.referer ?? ''}|${hint?.origin ?? ''}`;
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < (hit.value ? SUCCESS_TTL_MS : FAILURE_TTL_MS)) return hit.value;
   const pending = inflight.get(cacheKey);
@@ -360,8 +402,9 @@ export async function resolvePlaybackSource(
 
   const job = (async () => {
     try {
-      const resolved = await resolveGateway(streamUrl, fetchImpl, true);
+      const resolved = await resolveGateway(streamUrl, fetchImpl, true, hint ?? undefined);
       if (!resolved) return null;
+      withHint(resolved, hint);
       if (dbKey && !resolved.clearKey) {
         resolved.clearKey = dbKey;
         resolved.drm = 'clearkey';

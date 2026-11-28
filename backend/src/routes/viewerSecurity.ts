@@ -201,7 +201,7 @@ export async function registerViewerSecurityRoutes(
       }
 
       const ch = await pool.query(
-        `SELECT id, premium, stream_url, drm, drm_clear_key
+        `SELECT id, premium, stream_url, drm, drm_clear_key, stream_referer, stream_origin
          FROM channels WHERE id = $1 AND status = 'active' LIMIT 1`,
         [channelId],
       );
@@ -212,6 +212,8 @@ export async function registerViewerSecurityRoutes(
         stream_url: string;
         drm: string;
         drm_clear_key: string;
+        stream_referer?: string;
+        stream_origin?: string;
       };
       if (!channel.stream_url.trim()) return reply.code(404).send({ error: 'stream_unavailable' });
 
@@ -236,6 +238,8 @@ export async function registerViewerSecurityRoutes(
         streamUrl: channel.stream_url,
         drm: channel.drm,
         clearKey: channel.drm_clear_key,
+        referer: channel.stream_referer,
+        origin: channel.stream_origin,
       });
       if (!presented) return reply.code(404).send({ error: 'stream_unavailable' });
 

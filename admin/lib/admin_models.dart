@@ -64,6 +64,8 @@ class AdminChannel {
     required this.rating,
     this.drm,
     this.drmClearKey = '',
+    this.streamReferer = '',
+    this.streamOrigin = '',
   });
   final String id;
   String name;
@@ -85,6 +87,10 @@ class AdminChannel {
 
   /// ClearKey payload when [effectiveDrm] is `clearkey` (hex kid:key, JSON, etc.).
   String drmClearKey;
+
+  /// Optional `Referer` / `Origin` sent to the link (gateway page and media). Empty = automatic.
+  String streamReferer;
+  String streamOrigin;
 
   String get effectiveDrm {
     final v = drm;

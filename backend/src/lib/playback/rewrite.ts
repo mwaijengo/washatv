@@ -50,16 +50,16 @@ function rewriteContentProtection(xml: string, drm: 'clearkey' | 'widevine' | 'n
 
 /**
  * Live manifests that refresh every 2 seconds make ExoPlayer chase the edge:
- * the pitch wavers and playback pauses. Sit a steady distance behind live
+ * the pitch wavers and playback pauses. Sit 35 seconds behind live
  * and refresh the timeline less often. The CDN still has about a minute of segments.
  */
 function steadyLiveMpd(xml: string): string {
   if (!/type=["']dynamic["']/i.test(xml)) return xml;
   let out = xml;
   if (/suggestedPresentationDelay=/i.test(out)) {
-    out = out.replace(/suggestedPresentationDelay=["'][^"']*["']/i, 'suggestedPresentationDelay="PT20S"');
+    out = out.replace(/suggestedPresentationDelay=["'][^"']*["']/i, 'suggestedPresentationDelay="PT35S"');
   } else {
-    out = out.replace(/<MPD\b/i, '<MPD suggestedPresentationDelay="PT20S"');
+    out = out.replace(/<MPD\b/i, '<MPD suggestedPresentationDelay="PT35S"');
   }
   if (/minimumUpdatePeriod=/i.test(out)) {
     out = out.replace(/minimumUpdatePeriod=["'][^"']*["']/i, 'minimumUpdatePeriod="PT10S"');

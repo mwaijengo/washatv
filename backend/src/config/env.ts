@@ -55,8 +55,12 @@ const envSchema = z.object({
   VIEWER_SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(2 * 3600),
   /** Viewer tokens only work from the network they were issued on (app silently re-signs after a network change). */
   VIEWER_IP_BINDING: boolFromEnv.default('true'),
-  /** Admin tokens only work from the IP they logged in from (switching networks requires a new login). */
-  ADMIN_IP_BINDING: boolFromEnv.default('true'),
+  /**
+   * Off by default: phones switch between Wi-Fi and mobile data (and carriers rotate addresses),
+   * and a bound token then logs the admin out long before the 24 hours are over.
+   * Turn on only when the admin always works from one fixed network.
+   */
+  ADMIN_IP_BINDING: boolFromEnv.default('false'),
   /** Optional comma-separated IPs / CIDRs allowed to use the admin API at all (login, JWT and X-Admin-Key). */
   ADMIN_ALLOWED_IPS: z.string().default(''),
   /** Admin login lasts 24 hours (hard cap — see MAX_ADMIN_SESSION_SECONDS). */

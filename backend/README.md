@@ -87,7 +87,7 @@ Paste the printed hash into `.env` as `ADMIN_PASSWORD_HASH=...`.
 
 Stream URLs exist only in the `channels` table, the admin API, and sealed per-session playback responses.
 
-Viewer and admin tokens are bound to the caller's network (`X-Real-IP`; IPv6 by /64). A token used from another network gets `401` (`session_ip_changed` for viewers — the app re-signs transparently). `ADMIN_ALLOWED_IPS` optionally restricts the whole admin API to listed IPs / CIDRs.
+Viewer tokens are bound to the caller's network (`X-Real-IP`; IPv6 by /64). A token used from another network gets `401` (`session_ip_changed` — the app re-signs transparently). Admin tokens last a fixed 24 hours and are not network-bound unless `ADMIN_IP_BINDING=true`. `ADMIN_ALLOWED_IPS` optionally restricts the whole admin API to listed IPs / CIDRs.
 
 ### Admin
 

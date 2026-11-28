@@ -61,6 +61,14 @@ const PUBLIC_CHANNEL_COLUMNS = `id, name, category, premium, live, status, thumb
 const LEGACY_PUBLIC_CHANNEL_COLUMNS = `id, name, category, premium, live, status, thumbnail,
   (stream_url <> '') AS has_stream, stream_url, viewers, rating, drm, drm_clear_key, sort_order, updated_at`;
 
+/** Referer / Origin typed by the admin: trimmed, single line, bounded. Invalid text is simply not used at playback. */
+function cleanHeaderValue(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[\r\n]+/g, '')
+    .trim()
+    .slice(0, 500);
+}
+
 function maskPhone(phone: string | null | undefined): string {
   const p = String(phone ?? '').trim();
   if (p.length < 6) return p ? '***' : '';
@@ -266,7 +274,9 @@ export async function registerRoutes(
 
   /** Admin signs in with the password only — ADMIN_EMAIL is no longer needed (nor shown anywhere). */
   const adminLoginConfigured = Boolean(env.ADMIN_PASSWORD_HASH);
-  const adminSessionSeconds = Math.min(env.ADMIN_SESSION_TTL_SECONDS, MAX_ADMIN_SESSION_SECONDS);
+  // Always the full 24 hours. A shorter ADMIN_SESSION_TTL_SECONDS left over in the host's variables
+  // (the old example used 8 hours) would otherwise log the admin out early.
+  const adminSessionSeconds = MAX_ADMIN_SESSION_SECONDS;
   const adminLoginLimiter = new FixedWindowLimiter(10, 15 * 60_000);
   const adminAllowList = parseIpAllowList(env.ADMIN_ALLOWED_IPS);
   const adminIpSecret = `${env.JWT_SECRET}|admin-ip-binding`;
@@ -1496,10 +1506,16 @@ export async function registerRoutes(
       if (p.role !== 'admin') throw new Error('forbidden');
       if (env.ADMIN_IP_BINDING && p.ipt !== ipTag(adminIpSecret, ip)) {
         req.log.warn({ ip }, 'admin API: token used from a different IP');
-        return reply.code(401).send({ error: 'Session is bound to another network. Log in again.' });
+        return reply
+          .code(401)
+          .send({ error: 'Session is bound to another network. Log in again.', code: 'session_ip_changed' });
       }
-    } catch {
-      return reply.code(401).send({ error: 'Unauthorized' });
+    } catch (err) {
+      const code = String((err as { code?: string } | null)?.code ?? '');
+      const expired = code === 'FST_JWT_AUTHORIZATION_TOKEN_EXPIRED';
+      return reply
+        .code(401)
+        .send({ error: expired ? 'Session expired' : 'Unauthorized', code: expired ? 'session_expired' : 'unauthorized' });
     }
   };
 
@@ -1690,7 +1706,7 @@ export async function registerRoutes(
 
   app.get('/api/v1/admin/channels', { preHandler: adminPre }, async () => {
     const r = await pool.query(
-      `SELECT id, name, category, premium, live, status, thumbnail, stream_url, viewers, rating, drm, drm_clear_key, sort_order, updated_at
+      `SELECT id, name, category, premium, live, status, thumbnail, stream_url, viewers, rating, drm, drm_clear_key, stream_referer, stream_origin, sort_order, updated_at
        FROM channels ORDER BY sort_order, name, id`,
     );
     return { channels: r.rows };
@@ -1704,8 +1720,8 @@ export async function registerRoutes(
     try {
       await client.query('BEGIN');
       await client.query(
-        `INSERT INTO channels (id, name, category, premium, live, status, thumbnail, stream_url, viewers, rating, drm, drm_clear_key, sort_order, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, now())`,
+        `INSERT INTO channels (id, name, category, premium, live, status, thumbnail, stream_url, viewers, rating, drm, drm_clear_key, stream_referer, stream_origin, sort_order, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15, now())`,
         [
           id,
           b.name,
@@ -1719,6 +1735,8 @@ export async function registerRoutes(
           String(b.rating ?? '5.0'),
           b.drm ?? 'none',
           String(b.drm_clear_key ?? b.drmClearKey ?? ''),
+          cleanHeaderValue(b.stream_referer ?? b.streamReferer),
+          cleanHeaderValue(b.stream_origin ?? b.streamOrigin),
           Number(b.sort_order ?? 0),
         ],
       );
@@ -1761,12 +1779,17 @@ export async function registerRoutes(
           drm: 'drm',
           drm_clear_key: 'drm_clear_key',
           drmClearKey: 'drm_clear_key',
+          stream_referer: 'stream_referer',
+          streamReferer: 'stream_referer',
+          stream_origin: 'stream_origin',
+          streamOrigin: 'stream_origin',
           sort_order: 'sort_order',
         };
+        const headerCols = new Set(['stream_referer', 'stream_origin']);
         for (const [k, col] of Object.entries(map)) {
           if (b[k] !== undefined) {
             sets.push(`${col} = $${i++}`);
-            vals.push(b[k]);
+            vals.push(headerCols.has(col) ? cleanHeaderValue(b[k]) : b[k]);
           }
         }
         if (!sets.length) {
@@ -1893,7 +1916,7 @@ export async function registerRoutes(
         usersQuery,
         pool.query(`SELECT COUNT(*)::int AS c FROM users`),
         pool.query(
-          `SELECT id, name, category, premium, live, status, thumbnail, stream_url, viewers, rating, drm, drm_clear_key, sort_order, updated_at
+          `SELECT id, name, category, premium, live, status, thumbnail, stream_url, viewers, rating, drm, drm_clear_key, stream_referer, stream_origin, sort_order, updated_at
            FROM channels ORDER BY sort_order, name, id`,
         ),
         pool.query(

@@ -387,10 +387,32 @@ class _AdminScaffoldState extends State<AdminScaffold>
     _showToast('Umetoka.', _ToastType.info);
   }
 
+  bool _verifyingSession = false;
+  DateTime? _lastSessionNotice;
+
+  /// A request came back 401/403. That alone never logs out: several requests fail together on a
+  /// network hiccup, and a 403 can be a blocked network rather than a dead session. The server is
+  /// asked once (shared by all failing requests); only a confirmed 401 returns to the password
+  /// screen (marked as expired, so it says "Login imeisha").
   Future<void> _handleAdminUnauthorized() async {
-    if (!mounted) return;
-    // The password screen shows "Login imeisha" because the logout is marked as expired.
-    await widget.auth.logout(expired: true);
+    if (!mounted || _verifyingSession) return;
+    _verifyingSession = true;
+    try {
+      final verdict = await widget.auth.verifyWithServer();
+      if (!mounted || verdict == SessionVerdict.rejected) return;
+      final now = DateTime.now();
+      final last = _lastSessionNotice;
+      if (last != null && now.difference(last) < const Duration(seconds: 15)) return;
+      _lastSessionNotice = now;
+      _showToast(
+        verdict == SessionVerdict.valid
+            ? 'Ombi halikukamilika. Jaribu tena.'
+            : 'Seva haijajibu sasa. Login yako bado ipo, jaribu tena.',
+        _ToastType.warning,
+      );
+    } finally {
+      _verifyingSession = false;
+    }
   }
 
   /// Remaining time of the 24-hour login, e.g. "saa 5 zimebaki".
@@ -649,6 +671,8 @@ class _AdminScaffoldState extends State<AdminScaffold>
             rating: _s(j['rating'], fallback: '5.0'),
             drm: _s(j['drm'], fallback: 'none'),
             drmClearKey: _s(j['drm_clear_key'] ?? j['drmClearKey']),
+            streamReferer: _s(j['stream_referer'] ?? j['streamReferer']),
+            streamOrigin: _s(j['stream_origin'] ?? j['streamOrigin']),
           );
         })
         .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
@@ -6717,6 +6741,8 @@ class _AdminScaffoldState extends State<AdminScaffold>
     final thumb = TextEditingController(text: existing?.thumbnail ?? '');
     final stream = TextEditingController(text: existing?.streamUrl ?? '');
     final clearKey = TextEditingController(text: existing?.drmClearKey ?? '');
+    final referer = TextEditingController(text: existing?.streamReferer ?? '');
+    final origin = TextEditingController(text: existing?.streamOrigin ?? '');
     var category = existing?.category ?? kAppChannelCategories.first;
     if (!kAppChannelCategories.contains(category)) {
       category = kAppChannelCategories.first;
@@ -6798,9 +6824,43 @@ class _AdminScaffoldState extends State<AdminScaffold>
                         labelText: 'URL ya mtangazo',
                         hintText: 'https://…/stream.m3u8',
                         helperText:
-                            'HLS, m3u8, au mp4 — inatumika kwenye player ya mtumiaji',
+                            '.mpd, .m3u8, .mp4 au ukurasa wa .php / embed — seva inashughulikia zote',
+                        helperMaxLines: 2,
                         prefixIcon: const Icon(
                           Icons.play_circle_outline_rounded,
+                          color: Color(0xFF94A3B8),
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: referer,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      decoration: _inputDeco().copyWith(
+                        labelText: 'Referer (hiari)',
+                        hintText: 'https://tovuti-ya-link.com/',
+                        prefixIcon: const Icon(
+                          Icons.link_rounded,
+                          color: Color(0xFF94A3B8),
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: origin,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      decoration: _inputDeco().copyWith(
+                        labelText: 'Origin (hiari)',
+                        hintText: 'https://tovuti-ya-link.com',
+                        helperText:
+                            'Acha wazi kama link inafanya kazi bila hivi. Moja tu inatosha — nyingine inajazwa yenyewe.',
+                        helperMaxLines: 3,
+                        prefixIcon: const Icon(
+                          Icons.public_rounded,
                           color: Color(0xFF94A3B8),
                           size: 20,
                         ),
@@ -6930,6 +6990,15 @@ class _AdminScaffoldState extends State<AdminScaffold>
                   final tUrl = thumb.text.trim();
                   final sUrl = stream.text.trim();
                   final ck = clearKey.text.trim();
+                  final ref = referer.text.trim();
+                  final ori = origin.text.trim();
+                  if (!_validHeaderUrl(ref) || !_validHeaderUrl(ori)) {
+                    _showToast(
+                      'Referer / Origin lazima iwe link sahihi (mf. https://tovuti.com)',
+                      _ToastType.error,
+                    );
+                    return;
+                  }
                   if (drm == 'clearkey' && ck.isEmpty) {
                     _showToast(
                       'Andika ClearKey kwa chaneli hii',
@@ -6950,6 +7019,8 @@ class _AdminScaffoldState extends State<AdminScaffold>
                       u.status = active ? 'active' : 'inactive';
                       u.drm = drm;
                       u.drmClearKey = drm == 'clearkey' ? ck : '';
+                      u.streamReferer = ref;
+                      u.streamOrigin = ori;
                       syncChannel = u;
                     } else {
                       final created = AdminChannel(
@@ -6967,6 +7038,8 @@ class _AdminScaffoldState extends State<AdminScaffold>
                         rating: '5.0',
                         drm: drm,
                         drmClearKey: drm == 'clearkey' ? ck : '',
+                        streamReferer: ref,
+                        streamOrigin: ori,
                       );
                       _channels.insert(0, created);
                       syncChannel = created;
@@ -6985,6 +7058,8 @@ class _AdminScaffoldState extends State<AdminScaffold>
                       'rating': syncChannel.rating,
                       'drm': syncChannel.effectiveDrm,
                       'drm_clear_key': syncChannel.drmClearKey,
+                      'stream_referer': syncChannel.streamReferer,
+                      'stream_origin': syncChannel.streamOrigin,
                       'sort_order': 0,
                     });
                     try {
@@ -7027,6 +7102,19 @@ class _AdminScaffoldState extends State<AdminScaffold>
         },
       ),
     );
+  }
+
+  /// Empty is fine (automatic). Otherwise a full link or a bare host such as `sokamax.live`.
+  bool _validHeaderUrl(String raw) {
+    if (raw.isEmpty) return true;
+    final withScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(raw)
+        ? raw
+        : 'https://$raw';
+    final uri = Uri.tryParse(withScheme);
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.contains('.') &&
+        !raw.contains(' ');
   }
 
   TextStyle _channelFormSectionStyle() => const TextStyle(

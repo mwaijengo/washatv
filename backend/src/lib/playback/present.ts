@@ -3,7 +3,7 @@ import type { Env } from '../../config/env.js';
 import { resolvePlaybackSource, type ResolvedPlayback } from './resolve.js';
 import { alignClearKeyToMpd } from './rewrite.js';
 import { signPlaybackToken, tokenExpiry } from './token.js';
-import { fetchUpstream } from './upstream.js';
+import { fetchUpstream, primeManifest } from './upstream.js';
 
 export type PresentedPlayback = {
   stream_url: string;
@@ -31,7 +31,10 @@ async function alignDashClearKey(resolved: ResolvedPlayback, clearKey: string): 
       await res.body?.cancel().catch(() => undefined);
       return clearKey;
     }
-    return alignClearKeyToMpd(await res.text(), clearKey);
+    const text = await res.text();
+    // The player asks for this same manifest a moment later; reuse it instead of a second download.
+    primeManifest(resolved.mediaUrl, text);
+    return alignClearKeyToMpd(text, clearKey);
   } catch {
     return clearKey;
   }
@@ -51,11 +54,16 @@ export async function presentChannelPlayback(input: {
   streamUrl: string;
   drm?: string;
   clearKey?: string;
+  /** Channel Referer / Origin typed in the admin app (optional). */
+  referer?: string;
+  origin?: string;
 }): Promise<PresentedPlayback | null> {
   const resolved = await resolvePlaybackSource({
     streamUrl: input.streamUrl,
     drm: input.drm,
     clearKey: input.clearKey,
+    referer: input.referer,
+    origin: input.origin,
   });
   if (!resolved) return null;
   let clearKey = resolved.drm === 'clearkey' ? resolved.clearKey : '';
