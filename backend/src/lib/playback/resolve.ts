@@ -125,6 +125,15 @@ function absolutize(baseUrl: string, ref: string): string {
   }
 }
 
+function httpUrl(raw: string, baseUrl: string): string | null {
+  try {
+    const url = new URL(raw, baseUrl);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 function unescapeUrl(raw: string): string {
   return raw.replace(/\\u0026/g, '&').replace(/\\\//g, '/');
 }
@@ -185,10 +194,11 @@ function fromApiJson(body: string, pageUrl: string): ResolvedPlayback | null {
   } catch {
     return null;
   }
-  const media = String(
+  const mediaRaw = String(
     json.mpdPath ?? json.mpd_path ?? json.stream_url ?? json.streamUrl ?? json.url ?? '',
   ).trim();
-  if (!media.startsWith('http')) return null;
+  const media = httpUrl(mediaRaw, pageUrl);
+  if (!media) return null;
   const clearKey = clearKeyFromJson(json);
   const licenseUrl = String(json.licenseUrl ?? json.license_url ?? '').trim();
   const nv = String(json.authXmlToken ?? json.authToken ?? json['nv-authorizations'] ?? '').trim();
@@ -345,14 +355,14 @@ async function resolveGateway(
     const headers = { ...embedHeaders(api, hint), Accept: 'application/json, text/plain, */*' };
     const body = await getText(fetchImpl, api, headers, jar);
     if (body) {
-      const parsed = fromApiJson(body.body, page.url) ?? extractEmbedded(body.body, page.url);
+      const parsed = fromApiJson(body.body, body.url) ?? extractEmbedded(body.body, body.url);
       if (parsed) return parsed;
     }
   } else if (api) {
     const headers = { ...embedHeaders(api, hint), Accept: 'application/json, text/plain, */*' };
     const body = await getText(fetchImpl, api, headers, jar);
     if (body && body.body.trim().startsWith('{')) {
-      const parsed = fromApiJson(body.body, page.url);
+      const parsed = fromApiJson(body.body, body.url);
       if (parsed) return parsed;
     }
   }

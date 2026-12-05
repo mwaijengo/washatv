@@ -203,6 +203,17 @@ assert.equal(seen[0].Referer, 'https://sokamax.live/');
 assert.equal(viaGateway?.referer, 'https://sokamax.live/');
 assert.equal(viaGateway?.mediaUrl, 'https://cdn.test/live9.m3u8');
 
+const relativeGateway = await resolvePlaybackSource(
+  { streamUrl: 'https://relative-gateway.test/v2/player.php?channel=relative' },
+  (async () =>
+    new Response(JSON.stringify({ stream_url: '../hls/live.m3u8?token=abc' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch,
+);
+assert.equal(relativeGateway?.kind, 'hls');
+assert.equal(relativeGateway?.mediaUrl, 'https://relative-gateway.test/hls/live.m3u8?token=abc');
+
 // Slots: a live playlist lists the same segments again and again. Only new ones may hit the database,
 // and a segment request for a known slot must not query at all.
 let dbCalls = 0;
