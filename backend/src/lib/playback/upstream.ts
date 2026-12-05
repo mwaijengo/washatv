@@ -8,10 +8,25 @@ const MEDIA_TIMEOUT_MS = 20_000;
 /** A live playlist that takes longer than this is stale anyway; fail fast so the player asks again. */
 const PLAYLIST_TIMEOUT_MS = 10_000;
 
-function isPlaylist(url: string): boolean {
+function playlistKind(url: string): 'dash' | 'hls' | null {
   const path = url.split('?')[0]?.split('#')[0]?.toLowerCase() ?? '';
-  return path.endsWith('.m3u8') || path.endsWith('.m3u') || path.endsWith('.mpd');
+  if (path.endsWith('.mpd') || path.endsWith('manifest.php')) return 'dash';
+  if (path.endsWith('.m3u8') || path.endsWith('.m3u') || path.endsWith('stream.php')) return 'hls';
+  return null;
 }
+
+function isPlaylist(url: string): boolean {
+  return playlistKind(url) !== null;
+}
+
+async function isUsablePlaylist(url: string, res: Response): Promise<boolean> {
+  const kind = playlistKind(url);
+  if (!kind) return true;
+  const body = await res.clone().text();
+  if (kind === 'hls') return /^\uFEFF?\s*#EXTM3U/.test(body);
+  return /<MPD(?:\s|>)/i.test(body);
+}
+
 const BARE_HOST_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** Hosts that 403 when Referer/Origin are present (cdn77 Azam). */
@@ -194,7 +209,7 @@ async function raceAttempts(url: string, attempts: HeaderAttempt[]): Promise<Res
               await res.body?.cancel().catch(() => undefined);
               return;
             }
-            if (res.status < 400) {
+            if (res.status < 400 && (await isUsablePlaylist(url, res))) {
               rememberAttempt(url, attempt);
               for (let other = 0; other < controllers.length; other += 1) {
                 if (other !== index) controllers[other].abort();
@@ -202,8 +217,12 @@ async function raceAttempts(url: string, attempts: HeaderAttempt[]): Promise<Res
               finish(res);
               return;
             }
-            if (!fallback) fallback = res;
-            else await res.body?.cancel().catch(() => undefined);
+            if (res.status >= 400) {
+              if (!fallback) fallback = res;
+              else await res.body?.cancel().catch(() => undefined);
+            } else {
+              await res.body?.cancel().catch(() => undefined);
+            }
             pending -= 1;
             if (pending === 0) finish(fallback);
           })

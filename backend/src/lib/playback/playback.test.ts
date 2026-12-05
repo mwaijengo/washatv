@@ -7,7 +7,7 @@ import { normalizeHeaderHint, resolvePlaybackSource } from './resolve.js';
 import { alignClearKeyToMpd, directoryUrl, rewriteHls, rewriteMpd } from './rewrite.js';
 import { loadSlot, saveSlots, shortRelative, slotId } from './slots.js';
 import { signPlaybackToken, verifyPlaybackToken } from './token.js';
-import { mediaHeaderAttempts } from './upstream.js';
+import { fetchUpstream, mediaHeaderAttempts } from './upstream.js';
 
 const secret = 'test-playback-secret-0123456789abcdef';
 
@@ -158,6 +158,26 @@ assert.equal(
   mediaHeaderAttempts('https://cdn.test/a.m4s', '', '', 'bytes=0-9').every((item) => item.headers.Range === 'bytes=0-9'),
   true,
 );
+
+const originalFetch = globalThis.fetch;
+const upstreamHeaders: Record<string, string>[] = [];
+globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+  const headers = init?.headers as Record<string, string> | undefined;
+  upstreamHeaders.push(headers ?? {});
+  return new Response(
+    headers?.['User-Agent'] === 'ExoPlayer'
+      ? '<html>Access denied</html>'
+      : '#EXTM3U\n#EXT-X-VERSION:3\n',
+    { status: 200 },
+  );
+}) as typeof fetch;
+try {
+  const upstreamPlaylist = await fetchUpstream('https://header-probe.test/live.m3u8', '', '');
+  assert.match(await upstreamPlaylist.text(), /^#EXTM3U/);
+  assert.equal(upstreamHeaders.length >= 2, true);
+} finally {
+  globalThis.fetch = originalFetch;
+}
 
 // Channel Referer / Origin typed in the admin app.
 assert.equal(normalizeHeaderHint({}), null);
