@@ -30,6 +30,15 @@ object PlaybackHttpHeaders {
         "sec-ch-ua-platform",
     )
 
+    /** Hop-by-hop headers are forbidden on HTTP/2 (RFC 9113) and cause mid-stream RST_STREAM. */
+    private val hopByHopHeaders = setOf(
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "transfer-encoding",
+        "upgrade",
+    )
+
     private val iptvPortPath = Regex(
         """^https?://[^/]+:\d{2,5}/(live|stream|play|hls|iptv|channel|ch)/""",
         RegexOption.IGNORE_CASE,
@@ -97,7 +106,6 @@ object PlaybackHttpHeaders {
                 "User-Agent" to USER_AGENT,
                 "Accept" to "*/*",
                 "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
-                "Connection" to "keep-alive",
             )
             val host = uri.host.orEmpty()
             // Bare-IP IPTV panels answer 403 unless the request names their own origin.
@@ -118,7 +126,6 @@ object PlaybackHttpHeaders {
             "Referer" to referer,
             "Origin" to origin,
             "User-Agent" to USER_AGENT,
-            "Connection" to "keep-alive",
             "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
             "Accept" to
                 "text/html,application/xhtml+xml,application/xml;q=0.9," +
@@ -167,9 +174,28 @@ object PlaybackHttpHeaders {
         }
         // Explicit admin/API headers win, except the gateway package marker.
         sessionHeaders.forEach(::putHeader)
+        merged.keys.filter { it.lowercase() in hopByHopHeaders }.forEach(merged::remove)
         if (isGatewayPage(streamUrl)) putHeader("X-Requested-With", APP_PACKAGE)
         putHeader("User-Agent", merged["User-Agent"] ?: USER_AGENT)
         return merged
+    }
+
+    /**
+     * Headers safe for media playlist and segment GETs.
+     * Strips DRM license-only `nv-authorizations`, hop-by-hop headers, and
+     * gateway-only `X-Requested-With` on non-PHP media URLs.
+     */
+    fun mediaOnly(headers: Map<String, String>, streamUrl: String): LinkedHashMap<String, String> {
+        val php = streamUrl.substringBefore('?').substringBefore('#').lowercase().endsWith(".php")
+        val out = LinkedHashMap<String, String>()
+        for ((k, v) in headers) {
+            val lower = k.lowercase()
+            if (lower in hopByHopHeaders) continue
+            if (lower == "nv-authorizations") continue
+            if (!php && lower == "x-requested-with") continue
+            out[k] = v
+        }
+        return out
     }
 
     private fun isGatewayPage(url: String): Boolean {

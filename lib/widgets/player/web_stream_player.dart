@@ -1184,7 +1184,20 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
         player = new shaka.Player();
         await player.attach(video);
         player.getNetworkingEngine().registerRequestFilter(function(type, request) {
+          var isLicense = type === shaka.net.NetworkingEngine.RequestType.LICENSE;
+          var blocked = {
+            'user-agent': true,
+            'connection': true,
+            'keep-alive': true,
+            'referer': true,
+            'origin': true,
+            'accept-language': true,
+            'x-requested-with': true
+          };
           Object.keys(requestHeaders || {}).forEach(function(key) {
+            var lower = String(key).toLowerCase();
+            if (blocked[lower]) return;
+            if (lower === 'nv-authorizations' && !isLicense) return;
             var value = requestHeaders[key];
             if (value == null || value === '') return;
             try { request.headers[key] = String(value); } catch (e) {}

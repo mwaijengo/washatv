@@ -540,8 +540,16 @@ function withHint(resolved: ResolvedPlayback, hint: { referer: string; origin: s
   return resolved;
 }
 
+export function invalidateResolveCache(streamUrl: string) {
+  const target = streamUrl.trim();
+  if (!target) return;
+  for (const key of cache.keys()) {
+    if (key.startsWith(`${target}|`)) cache.delete(key);
+  }
+}
+
 export async function resolvePlaybackSource(
-  input: { streamUrl: string; drm?: string; clearKey?: string; referer?: string; origin?: string },
+  input: { streamUrl: string; drm?: string; clearKey?: string; referer?: string; origin?: string; forceRefresh?: boolean },
   fetchImpl: FetchLike = fetch,
 ): Promise<ResolvedPlayback | null> {
   const streamUrl = input.streamUrl.trim();
@@ -560,6 +568,7 @@ export async function resolvePlaybackSource(
   }
 
   const cacheKey = `${streamUrl}|${dbDrm}|${dbKey}|${hint?.referer ?? ''}|${hint?.origin ?? ''}`;
+  if (input.forceRefresh) cache.delete(cacheKey);
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < (hit.value ? SUCCESS_TTL_MS : FAILURE_TTL_MS)) return hit.value;
   const pending = inflight.get(cacheKey);

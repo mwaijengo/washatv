@@ -70,6 +70,8 @@ class NativeStreamPlayer(
     private var session = 0
     private var recoveries = 0
     private var hasPlayedInSession = false
+    private var lastPositionMs = C.TIME_UNSET
+    private var stalledTicks = 0
     private var pendingLanguage = "sw"
     private var pendingQuality = "Auto"
     private var lastHeightsKey = ""
@@ -80,15 +82,44 @@ class NativeStreamPlayer(
     private var currentDrm = ""
     private var currentClearKey = ""
     private var currentLicenseUrl = ""
+    private var triedRefererOnly = false
     private var triedPageHeaders = false
+    private var triedExoUserAgent = false
     private var triedBareHeaders = false
     private var triedOtherFormat = false
 
     private val tick = object : Runnable {
         override fun run() {
             if (released) return
+            val player = exoPlayer
+            if (player != null &&
+                hasPlayedInSession &&
+                player.playWhenReady &&
+                currentFormat != Format.PROGRESSIVE
+            ) {
+                val pos = player.currentPosition
+                if (lastPositionMs != C.TIME_UNSET && pos == lastPositionMs) {
+                    stalledTicks++
+                    if (stalledTicks >= FROZEN_TICKS_LIMIT) {
+                        stalledTicks = 0
+                        if (recoveries < MAX_RECOVERIES) {
+                            recoverLiveEdge(player, "position_frozen_state_${player.playbackState}")
+                        } else {
+                            Log.w(TAG, "frozen playback recovery exhausted")
+                            emit(mapOf("type" to "error", "message" to "Stream imekwama. Inajaribu tena..."))
+                            return
+                        }
+                    }
+                } else {
+                    lastPositionMs = pos
+                    stalledTicks = 0
+                }
+            } else {
+                lastPositionMs = C.TIME_UNSET
+                stalledTicks = 0
+            }
             emitState(force = false)
-            mainHandler.postDelayed(this, 800)
+            mainHandler.postDelayed(this, TICK_INTERVAL_MS)
         }
     }
 
@@ -247,7 +278,9 @@ class NativeStreamPlayer(
         currentDrm = drm
         currentClearKey = clearKey
         currentLicenseUrl = licenseUrl
+        triedRefererOnly = false
         triedPageHeaders = headers.keys.any { it.equals("Referer", ignoreCase = true) }
+        triedExoUserAgent = headers["User-Agent"].equals(PlaybackHttpHeaders.EXO_PLAYER_USER_AGENT, ignoreCase = true)
         triedBareHeaders = false
         triedOtherFormat = false
         Log.i(TAG, "open format=$currentFormat headerKeys=${headers.keys.sorted()}")
@@ -378,6 +411,8 @@ class NativeStreamPlayer(
         exoPlayer = player
         recoveries = 0
         hasPlayedInSession = false
+        lastPositionMs = C.TIME_UNSET
+        stalledTicks = 0
         lastHeightsKey = ""
 
         if (mine != session) {
@@ -529,11 +564,13 @@ class NativeStreamPlayer(
     }
 
     private fun loadSource(player: ExoPlayer, headers: Map<String, String>, format: Format) {
+        // Media GETs must never carry license-only nv-authorizations or gateway-only headers.
+        val mediaHeaders = PlaybackHttpHeaders.mediaOnly(headers, currentUrl)
         // Live HLS/DASH streams bypass disk SimpleCache to avoid flash I/O stalls on one-shot segments.
         val dataSource = if (format == Format.PROGRESSIVE) {
-            StreamHttpClient.cachedDataSourceFactory(context, headers)
+            StreamHttpClient.cachedDataSourceFactory(context, mediaHeaders)
         } else {
-            StreamHttpClient.dataSourceFactory(headers)
+            StreamHttpClient.dataSourceFactory(mediaHeaders)
         }
         val mediaItem = buildMediaItem(
             currentUrl,
@@ -548,7 +585,7 @@ class NativeStreamPlayer(
                 .setFallbackTargetLiveOffsetMs(DASH_LIVE_TARGET_OFFSET_MS)
                 .setLoadErrorHandlingPolicy(liveRetryPolicy())
             Format.HLS -> HlsMediaSource.Factory(dataSource)
-                .setAllowChunklessPreparation(true)
+                .setAllowChunklessPreparation(false)
                 .setPlaylistTrackerFactory { trackerDataSourceFactory, policy, parserFactory ->
                     DefaultHlsPlaylistTracker(
                         trackerDataSourceFactory,
@@ -693,6 +730,8 @@ class NativeStreamPlayer(
 
     private fun recoverLiveEdge(player: ExoPlayer, reason: String) {
         recoveries++
+        stalledTicks = 0
+        lastPositionMs = C.TIME_UNSET
         mainHandler.removeCallbacks(stallRecovery)
         Log.w(TAG, "recover live playback #$recoveries reason=$reason")
         player.seekToDefaultPosition()
@@ -760,11 +799,9 @@ class NativeStreamPlayer(
         val key = heights.sorted().joinToString(",")
         if (key != lastHeightsKey) {
             lastHeightsKey = key
-            // Only apply quality override if the already-selected track does not match pendingQuality.
-            val targetHeight = pendingQuality.filter { it.isDigit() }.toIntOrNull()
-            val alreadyMatches = pendingQuality.equals("Auto", ignoreCase = true) ||
-                (targetHeight != null && selectedHeight > 0 && kotlin.math.abs(selectedHeight - targetHeight) <= 40)
-            if (!alreadyMatches) {
+            // Lock the chosen fixed resolution immediately so AdaptiveTrackSelection does not
+            // switch codecs mid-stream a few seconds later (which freezes Kirin/Huawei decoders).
+            if (!pendingQuality.equals("Auto", ignoreCase = true)) {
                 applyQuality(pendingQuality)
             }
         }
@@ -823,7 +860,23 @@ class NativeStreamPlayer(
         }
         // Relayed play links carry their own upstream headers; page headers would break them.
         val relayed = PlaybackHttpHeaders.isApiPlayUrl(currentUrl)
-        if (player != null && !relayed && (code == 403 || code == 404)) {
+        if (player != null && !relayed && (code == 401 || code == 403 || code == 404)) {
+            if (!triedRefererOnly &&
+                currentHeaders.keys.any { it.equals("Referer", ignoreCase = true) } &&
+                currentHeaders.keys.any { it.equals("Origin", ignoreCase = true) }
+            ) {
+                triedRefererOnly = true
+                val refOnly = LinkedHashMap(currentHeaders).apply {
+                    keys.filter {
+                        it.equals("Origin", ignoreCase = true) ||
+                            it.equals("X-Requested-With", ignoreCase = true)
+                    }.forEach(::remove)
+                }
+                currentHeaders = refOnly
+                Log.i(TAG, "retry with referer-only headers after HTTP $code keys=${refOnly.keys.sorted()}")
+                loadSource(player, refOnly, currentFormat)
+                return
+            }
             if (!triedPageHeaders) {
                 val withPage = pageHeaders(currentHeaders, currentUrl)
                 if (withPage != null) {
@@ -833,6 +886,21 @@ class NativeStreamPlayer(
                     loadSource(player, withPage, currentFormat)
                     return
                 }
+            }
+            if (!triedExoUserAgent) {
+                triedExoUserAgent = true
+                val exoBare = LinkedHashMap(currentHeaders).apply {
+                    keys.filter {
+                        it.equals("Referer", ignoreCase = true) ||
+                            it.equals("Origin", ignoreCase = true) ||
+                            it.equals("X-Requested-With", ignoreCase = true)
+                    }.forEach(::remove)
+                    put("User-Agent", PlaybackHttpHeaders.EXO_PLAYER_USER_AGENT)
+                }
+                currentHeaders = exoBare
+                Log.i(TAG, "retry with ExoPlayer UA after HTTP $code keys=${exoBare.keys.sorted()}")
+                loadSource(player, exoBare, currentFormat)
+                return
             }
             if (!triedBareHeaders &&
                 currentHeaders.keys.any {
@@ -848,6 +916,7 @@ class NativeStreamPlayer(
                             it.equals("Origin", ignoreCase = true) ||
                             it.equals("X-Requested-With", ignoreCase = true)
                     }.forEach(::remove)
+                    put("User-Agent", PlaybackHttpHeaders.USER_AGENT)
                 }
                 currentHeaders = bare
                 Log.i(TAG, "retry with bare headers after HTTP $code keys=${bare.keys.sorted()}")
@@ -909,6 +978,8 @@ class NativeStreamPlayer(
         mainHandler.removeCallbacks(tick)
         mainHandler.removeCallbacks(stallRecovery)
         hasPlayedInSession = false
+        lastPositionMs = C.TIME_UNSET
+        stalledTicks = 0
         exoPlayer?.removeListener(this)
         exoPlayer?.clearVideoSurface()
         exoPlayer?.release()
@@ -925,10 +996,12 @@ class NativeStreamPlayer(
         private const val TAG = "WashaPlayer"
         private const val METHOD = "washatv/native_player"
         private const val EVENTS = "washatv/native_player_events"
-        private const val MIN_BUFFER_MS = 15_000
-        private const val MAX_BUFFER_MS = 45_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 500
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
+        private const val TICK_INTERVAL_MS = 800L
+        private const val FROZEN_TICKS_LIMIT = 8
+        private const val MIN_BUFFER_MS = 20_000
+        private const val MAX_BUFFER_MS = 50_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 1_200
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
         private const val BACK_BUFFER_MS = 0
         private const val AUDIO_MIN_BUFFER_US = 1_000_000
         private const val AUDIO_MAX_BUFFER_US = 2_000_000

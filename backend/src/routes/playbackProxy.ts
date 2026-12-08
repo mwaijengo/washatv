@@ -4,7 +4,7 @@ import type { DbPool } from '../db/pool.js';
 import { publicBaseUrl } from '../lib/playback/present.js';
 import { resolvePlaybackSource, type ResolvedPlayback } from '../lib/playback/resolve.js';
 import { directoryOf, directoryUrl, rewriteHls, rewriteMpd } from '../lib/playback/rewrite.js';
-import { isPublicMediaUrl, loadSlot, saveSlots, shortRelative, slotId, type PlaybackSlot } from '../lib/playback/slots.js';
+import { isPublicMediaUrl, loadSlot, saveSlots, saveSlotsNonBlocking, shortRelative, slotId, type PlaybackSlot } from '../lib/playback/slots.js';
 import { signPlaybackToken, tokenExpiry, verifyPlaybackToken } from '../lib/playback/token.js';
 import { fetchUpstream, pipeUpstream, takePrimedManifest } from '../lib/playback/upstream.js';
 
@@ -127,7 +127,7 @@ export async function registerPlaybackProxyRoutes(
     async (req, reply) => {
       const resolved = await openResolved(req.params.id, String(req.query.e ?? ''));
       if (!resolved || resolved.kind !== 'dash') return reply.code(404).send({ error: 'stream_unavailable' });
-      return sendManifest(req, reply, resolved, 'dash');
+      return sendManifest(req, reply, req.params.id, resolved, 'dash');
     },
   );
 
@@ -136,7 +136,7 @@ export async function registerPlaybackProxyRoutes(
     async (req, reply) => {
       const resolved = await openResolved(req.params.id, String(req.query.e ?? ''));
       if (!resolved || resolved.kind !== 'hls') return reply.code(404).send({ error: 'stream_unavailable' });
-      return sendManifest(req, reply, resolved, 'hls');
+      return sendManifest(req, reply, req.params.id, resolved, 'hls');
     },
   );
 
@@ -195,13 +195,17 @@ export async function registerPlaybackProxyRoutes(
       if (!nested || !rel || rel.includes('..') || rel.includes('://') || rel.startsWith('/')) {
         return reply.code(400).send({ error: 'bad_path' });
       }
+      const dir = new URL(slot.url);
       let next: URL;
       try {
         next = new URL(rel, slot.url);
       } catch {
         return reply.code(400).send({ error: 'bad_path' });
       }
-      const dir = new URL(slot.url);
+      // new URL(rel, base) strips base.search; preserve signed CDN token queries on templated DASH segments.
+      if (!next.search && dir.search) {
+        next.search = dir.search;
+      }
       const prefix = dir.pathname.endsWith('/') ? dir.pathname : `${dir.pathname}/`;
       if (next.origin !== dir.origin || !next.pathname.startsWith(prefix) || !isPublicMediaUrl(next.toString())) {
         return reply.code(400).send({ error: 'bad_path' });
@@ -214,16 +218,18 @@ export async function registerPlaybackProxyRoutes(
       const res = await fetchUpstream(target, slot.referer, slot.origin, requestRange(req));
       const type = res.headers.get('content-type') ?? '';
       if (!res.ok) return sendUpstream(reply, res, type || 'application/octet-stream');
-      if (target.includes('.m3u8') || type.includes('mpegurl')) {
+      const effectiveTarget = res.url || target;
+      if (effectiveTarget.includes('.m3u8') || target.includes('.m3u8') || type.includes('mpegurl')) {
         const text = await res.text();
         const pending: PlaybackSlot[] = [];
         const base = publicBaseUrl(req, env);
-        const rewritten = rewriteHls(text, target, (absolute) => {
+        const rewritten = rewriteHls(text, effectiveTarget, (absolute) => {
           const id = remember(secret, pending, 'file', absolute, slot.referer, slot.origin);
           const suffix = /\.m3u8?(\?|#|$)/i.test(absolute) ? '?t=m3u8' : '';
           return `${base}/api/playback/m/${id}${suffix}`;
         });
-        await saveSlots(pool, pending);
+        // Memory cache is already populated; persist to Postgres without stalling live playlist refreshes.
+        saveSlotsNonBlocking(pool, pending, (err) => req.log.warn({ err }, 'playback slot persist'));
         reply.header('Cache-Control', 'no-store');
         return reply.type('application/vnd.apple.mpegurl').send(rewritten);
       }
@@ -239,7 +245,11 @@ export async function registerPlaybackProxyRoutes(
     if (!token || token.typ !== 'dash') return reply.code(404).send({ error: 'not_found' });
     const rel = String(req.params['*'] ?? '');
     if (!rel || rel.includes('..')) return reply.code(400).send({ error: 'bad_path' });
-    const upstream = new URL(rel, token.b.endsWith('/') ? token.b : `${token.b}/`).toString();
+    const baseDir = new URL(token.b);
+    if (!baseDir.pathname.endsWith('/')) baseDir.pathname = `${baseDir.pathname}/`;
+    const nextUrl = new URL(rel, baseDir.toString());
+    if (!nextUrl.search && baseDir.search) nextUrl.search = baseDir.search;
+    const upstream = nextUrl.toString();
     try {
       const res = await fetchUpstream(upstream, token.r ?? '', token.o ?? '', requestRange(req));
       return sendUpstream(reply, res, res.headers.get('content-type') || 'application/octet-stream');
@@ -258,12 +268,13 @@ export async function registerPlaybackProxyRoutes(
       const res = await fetchUpstream(token.u, token.r ?? '', token.o ?? '', requestRange(req));
       const type = res.headers.get('content-type') ?? '';
       if (!res.ok) return sendUpstream(reply, res, type || 'application/octet-stream');
-      if (token.u.includes('.m3u8') || type.includes('mpegurl')) {
+      const effectiveUrl = res.url || token.u;
+      if (effectiveUrl.includes('.m3u8') || token.u.includes('.m3u8') || type.includes('mpegurl')) {
         const text = await res.text();
         const base = publicBaseUrl(req, env);
-        const rewritten = rewriteHls(text, token.u, (absolute) =>
+        const rewritten = rewriteHls(text, effectiveUrl, (absolute) =>
           relayLink(base, secret, absolute, {
-            mediaUrl: token.u,
+            mediaUrl: effectiveUrl,
             kind: 'hls',
             drm: 'none',
             clearKey: '',
@@ -317,17 +328,41 @@ export async function registerPlaybackProxyRoutes(
   async function sendManifest(
     req: FastifyRequest,
     reply: FastifyReply,
-    resolved: ResolvedPlayback,
+    channelId: string,
+    initialResolved: ResolvedPlayback,
     kind: 'dash' | 'hls',
   ) {
     try {
+      let resolved = initialResolved;
+      let effectiveUrl = resolved.mediaUrl;
       let text = takePrimedManifest(resolved.mediaUrl);
       if (text === null) {
-        const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
+        let res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
+        if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410)) {
+          await res.body?.cancel().catch(() => undefined);
+          // Upstream signed token may have rotated/expired; re-resolve the channel once from DB.
+          const channel = await loadChannel(pool, channelId);
+          if (channel?.stream_url.trim()) {
+            const refreshed = await resolvePlaybackSource({
+              streamUrl: channel.stream_url,
+              drm: channel.drm,
+              clearKey: channel.drm_clear_key,
+              referer: channel.stream_referer,
+              origin: channel.stream_origin,
+              forceRefresh: true,
+            });
+            if (refreshed && refreshed.kind === kind && refreshed.mediaUrl !== resolved.mediaUrl) {
+              resolved = refreshed;
+              effectiveUrl = resolved.mediaUrl;
+              res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
+            }
+          }
+        }
         if (!res.ok) {
           await res.body?.cancel().catch(() => undefined);
           return reply.code(502).send({ error: 'upstream_unavailable' });
         }
+        effectiveUrl = res.url || resolved.mediaUrl;
         text = await res.text();
       }
       const base = publicBaseUrl(req, env);
@@ -338,11 +373,11 @@ export async function registerPlaybackProxyRoutes(
       if (kind === 'dash') {
         // One short id for the CDN directory. Segment templates stay relative,
         // so Exo requests /api/playback/m/<id>/init.mp4 instead of a signed URL.
-        const dir = directoryUrl(resolved.mediaUrl);
+        const dir = directoryUrl(effectiveUrl);
         const dirId = remember(secret, pending, 'dir', dir, referer, origin);
         const rewritten = rewriteMpd(text, {
           baseUrl: `${base}/api/playback/m/${dirId}/`,
-          mpdUrl: resolved.mediaUrl,
+          mpdUrl: effectiveUrl,
           relay: (absolute) => {
             const rel = shortRelative(dir, absolute);
             if (rel) return rel;
@@ -365,7 +400,7 @@ export async function registerPlaybackProxyRoutes(
           });
           const fallback = rewriteMpd(text, {
             baseUrl: `${base}/api/playback/dash/${dash}/`,
-            mpdUrl: resolved.mediaUrl,
+            mpdUrl: effectiveUrl,
             relay: (absolute) => relayLink(base, secret, absolute, resolved),
             drm: resolved.drm,
             maxHeight: heightCap(resolved.drm),
@@ -374,12 +409,12 @@ export async function registerPlaybackProxyRoutes(
         }
         return reply.type('application/dash+xml').send(rewritten);
       }
-      const rewritten = rewriteHls(text, resolved.mediaUrl, (absolute) => {
+      const rewritten = rewriteHls(text, effectiveUrl, (absolute) => {
         const id = remember(secret, pending, 'file', absolute, referer, origin);
         const suffix = /\.m3u8?(\?|#|$)/i.test(absolute) ? '?t=m3u8' : '';
         return `${base}/api/playback/m/${id}${suffix}`;
       });
-      await saveSlots(pool, pending);
+      saveSlotsNonBlocking(pool, pending, (err) => req.log.warn({ err }, 'playback manifest slot persist'));
       return reply.type('application/vnd.apple.mpegurl').send(rewritten);
     } catch (err) {
       req.log.warn({ err }, 'playback manifest');

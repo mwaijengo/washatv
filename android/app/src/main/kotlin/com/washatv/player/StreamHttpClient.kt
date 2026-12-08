@@ -58,6 +58,14 @@ object StreamHttpClient {
         return cache
     }
 
+    private val hopByHop = setOf(
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "transfer-encoding",
+        "upgrade",
+    )
+
     fun dataSourceFactory(headers: Map<String, String>): HttpDataSource.Factory {
         val userAgent = headers.entries
             .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
@@ -65,9 +73,16 @@ object StreamHttpClient {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: PlaybackHttpHeaders.USER_AGENT
+        val sanitized = LinkedHashMap<String, String>()
+        for ((k, v) in headers) {
+            val lower = k.lowercase()
+            // User-Agent is set via setUserAgent(); hop-by-hop headers break HTTP/2 CDNs.
+            if (lower == "user-agent" || lower in hopByHop) continue
+            if (v.isNotBlank()) sanitized[k] = v
+        }
         return OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent(userAgent)
-            .setDefaultRequestProperties(headers)
+            .setDefaultRequestProperties(sanitized)
     }
 
     fun cachedDataSourceFactory(context: Context, headers: Map<String, String>): DataSource.Factory {

@@ -364,11 +364,12 @@ class EmbedApiResolver {
 
     final originUri = Uri.parse(pageUrl);
     final origin = '${originUri.scheme}://${originUri.authority}';
+    final isPhpMedia = media.split('?').first.split('#').first.toLowerCase().endsWith('.php');
     final outHeaders = <String, String>{
       'User-Agent': playbackChromeUserAgent,
       'Referer': hint['Referer'] ?? '$origin/',
       'Origin': hint['Origin'] ?? origin,
-      'X-Requested-With': packageName,
+      if (isPhpMedia) 'X-Requested-With': packageName,
     };
     if (authToken.isNotEmpty) {
       outHeaders['nv-authorizations'] = authToken;
@@ -426,11 +427,12 @@ class EmbedApiResolver {
   }) {
     final originUri = Uri.parse(gatewayUrl);
     final origin = '${originUri.scheme}://${originUri.authority}';
+    final isPhpMedia = extracted.streamUrl.split('?').first.split('#').first.toLowerCase().endsWith('.php');
     final headers = <String, String>{
       'User-Agent': playbackChromeUserAgent,
       'Referer': hint['Referer'] ?? '$origin/',
       'Origin': hint['Origin'] ?? origin,
-      'X-Requested-With': _package,
+      if (isPhpMedia) 'X-Requested-With': _package,
     };
     if (extracted.authToken.isNotEmpty) {
       headers['nv-authorizations'] = extracted.authToken;

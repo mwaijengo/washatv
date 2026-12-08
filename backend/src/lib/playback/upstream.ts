@@ -23,9 +23,18 @@ async function isUsablePlaylist(url: string, res: Response): Promise<boolean> {
   const kind = playlistKind(url);
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!kind) {
-    if (contentType.includes('text/html') && !/\.html?(\?|#|$)/i.test(url)) {
+    if ((contentType.includes('text/html') || contentType.includes('text/plain')) && !/\.html?(\?|#|$)/i.test(url)) {
       const head = (await res.clone().text()).trimStart().toLowerCase();
-      if (head.startsWith('<!doctype') || head.startsWith('<html')) return false;
+      if (
+        head.startsWith('<!doctype') ||
+        head.startsWith('<html') ||
+        (contentType.includes('text/plain') &&
+          head.length < 512 &&
+          !head.startsWith('#extm3u') &&
+          /(access denied|forbidden|unauthorized|expired|not found|error)/i.test(head))
+      ) {
+        return false;
+      }
     }
     return true;
   }
@@ -117,12 +126,19 @@ export function mediaHeaderAttempts(
   const ori = token?.origin || origin;
   const own = selfReferer(url);
   const php = /\.php(\?|#|\/|$)/i.test(url);
+  const playlist = isPlaylist(url);
   const build = (
     userAgent: string,
     bare: boolean,
     pair: { referer: string; origin: string } | null,
   ): Record<string, string> => {
     const headers: Record<string, string> = { 'User-Agent': userAgent, Accept: '*/*' };
+    if (userAgent === CHROME_UA) {
+      headers['Accept-Language'] = 'en-US,en;q=0.9,sw;q=0.8';
+    }
+    if (!playlist) {
+      headers['Accept-Encoding'] = 'identity';
+    }
     if (!bare) {
       if (pair?.referer) headers.Referer = pair.referer;
       if (pair?.origin) headers.Origin = pair.origin;
@@ -161,13 +177,19 @@ export function mediaHeaders(referer: string, origin: string, userAgent = EXO_UA
   return headers;
 }
 
+function winningKey(url: string, referer: string): string {
+  const host = hostOf(url);
+  if (!host) return '';
+  return `${host}|${referer.trim().toLowerCase()}`;
+}
+
 function attemptKey(attempt: HeaderAttempt): string {
   const h = attempt.headers;
   return `${attempt.bare ? 'bare' : 'full'}|${h['User-Agent']}|${h['X-Requested-With'] ?? ''}|${h.Referer ?? ''}|${h.Origin ?? ''}`;
 }
 
-function rememberedAttempt(url: string, attempts: HeaderAttempt[]): HeaderAttempt | null {
-  const key = hostOf(url);
+function rememberedAttempt(url: string, referer: string, attempts: HeaderAttempt[]): HeaderAttempt | null {
+  const key = winningKey(url, referer);
   const saved = winningHeaders.get(key);
   if (!saved || saved.exp <= Date.now()) {
     winningHeaders.delete(key);
@@ -176,19 +198,18 @@ function rememberedAttempt(url: string, attempts: HeaderAttempt[]): HeaderAttemp
   return attempts.find((attempt) => attemptKey(attempt) === saved.key) ?? null;
 }
 
-function rememberAttempt(url: string, attempt: HeaderAttempt) {
-  const key = hostOf(url);
+function rememberAttempt(url: string, referer: string, attempt: HeaderAttempt) {
+  const key = winningKey(url, referer);
   if (!key) return;
   winningHeaders.set(key, { key: attemptKey(attempt), exp: Date.now() + BARE_HOST_TTL_MS });
   if (attempt.bare) markBare(url);
 }
 
 /**
- * Try every header set at once. A CDN that rejects Referer must not block the
- * set that works, or the edge returns 502 before the manifest is sent.
- * The set that wins is reused for the next segments.
+ * Race a small batch (up to 2 attempts) so we stay fast without opening 6 simultaneous
+ * connections to CDNs that enforce strict per-IP concurrency limits.
  */
-async function raceAttempts(url: string, attempts: HeaderAttempt[]): Promise<Response | null> {
+async function raceAttempts(url: string, referer: string, attempts: HeaderAttempt[]): Promise<Response | null> {
   if (!attempts.length) return null;
   const controllers = attempts.map(() => new AbortController());
   const timer = setTimeout(() => {
@@ -217,7 +238,7 @@ async function raceAttempts(url: string, attempts: HeaderAttempt[]): Promise<Res
               return;
             }
             if (res.status < 400 && (await isUsablePlaylist(url, res))) {
-              rememberAttempt(url, attempt);
+              rememberAttempt(url, referer, attempt);
               for (let other = 0; other < controllers.length; other += 1) {
                 if (other !== index) controllers[other].abort();
               }
@@ -270,17 +291,53 @@ export async function fetchUpstream(
   range = '',
 ): Promise<Response> {
   const attempts = mediaHeaderAttempts(url, referer, origin, range);
-  const known = rememberedAttempt(url, attempts);
+  const known = rememberedAttempt(url, referer, attempts);
   if (known) {
-    const hit = await raceAttempts(url, [known]);
+    const hit = await raceAttempts(url, referer, [known]);
     if (hit && hit.status < 400) return hit;
+    const status = hit?.status ?? 0;
     await hit?.body?.cancel().catch(() => undefined);
-    const host = hostOf(url);
-    winningHeaders.delete(host);
-    bareHosts.delete(host);
+    // Keep winningHeaders across a transient 5xx/timeout; only re-probe on header rejection (400/401/403/404/410) or bad 200 body.
+    if (status >= 500 && status < 600) {
+      const retry = await raceAttempts(url, referer, [known]);
+      if (retry && retry.status < 400) return retry;
+      if (retry) return retry;
+    }
+    winningHeaders.delete(winningKey(url, referer));
+    bareHosts.delete(hostOf(url));
   }
-  const raced = await raceAttempts(url, attempts);
-  if (raced) return raced;
+  // Probe in batches of 2 so we never open 6 simultaneous connections to rate-limited live CDNs.
+  let lastErrorResponse: Response | null = null;
+  for (let i = 0; i < attempts.length; i += 2) {
+    const batch = attempts.slice(i, i + 2);
+    const res = await raceAttempts(url, referer, batch);
+    if (res && res.status < 400) {
+      await lastErrorResponse?.body?.cancel().catch(() => undefined);
+      return res;
+    }
+    if (res) {
+      if (!lastErrorResponse) lastErrorResponse = res;
+      else await res.body?.cancel().catch(() => undefined);
+    }
+  }
+  // Last-resort fallback for hotlink-checked CDNs that accept Referer without Origin.
+  if (referer && origin) {
+    const refOnlyHeaders: Record<string, string> = {
+      'User-Agent': CHROME_UA,
+      Accept: '*/*',
+      'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
+      Referer: referer,
+    };
+    if (!isPlaylist(url)) refOnlyHeaders['Accept-Encoding'] = 'identity';
+    if (range) refOnlyHeaders.Range = range;
+    const refOnly = await raceAttempts(url, referer, [{ headers: refOnlyHeaders, bare: false }]);
+    if (refOnly && refOnly.status < 400) {
+      await lastErrorResponse?.body?.cancel().catch(() => undefined);
+      return refOnly;
+    }
+    await refOnly?.body?.cancel().catch(() => undefined);
+  }
+  if (lastErrorResponse) return lastErrorResponse;
   throw new Error('upstream_unreachable');
 }
 

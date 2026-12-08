@@ -305,7 +305,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     double? duration,
   }) {
     if (!mounted) return;
-    final isNowPlaying = playing == true || (position != null && position > 0);
+    final isNowPlaying = playing == true;
     bool? nextBuffering = buffering;
     if (isNowPlaying || buffering == false) {
       _rebufferTimer?.cancel();

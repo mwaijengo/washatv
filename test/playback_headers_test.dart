@@ -13,6 +13,7 @@ void main() {
       final headers = mergePlaybackHeaders('https://cdn.example.com/live.m3u8');
       expect(headers.containsKey('Referer'), isFalse);
       expect(headers.containsKey('Origin'), isFalse);
+      expect(headers.containsKey('Connection'), isFalse);
       expect(headers['Accept'], '*/*');
       expect(headers['User-Agent'], playbackChromeUserAgent);
     });

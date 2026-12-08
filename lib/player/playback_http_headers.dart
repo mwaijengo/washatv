@@ -35,6 +35,15 @@ const _browserOnlyHeaders = {
   'sec-ch-ua-platform',
 };
 
+/// Hop-by-hop headers violate HTTP/2 (RFC 9113) and cause mid-stream resets on CDNs.
+const _hopByHopHeaders = {
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'transfer-encoding',
+  'upgrade',
+};
+
 final _iptvPortPath = RegExp(
   r'^https?://[^/]+:\d{2,5}/(live|stream|play|hls|iptv|channel|ch)/',
   caseSensitive: false,
@@ -138,7 +147,6 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
       'User-Agent': playbackChromeUserAgent,
       'Accept': '*/*',
       'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
-      'Connection': 'keep-alive',
     };
     // Bare-IP IPTV panels answer 403 unless the request names their own origin.
     if (_isBareIpHost(parsed.host)) {
@@ -163,7 +171,6 @@ Map<String, String> playbackHttpHeaders(String rawUrl) {
     'Referer': referer,
     'Origin': origin,
     'User-Agent': playbackChromeUserAgent,
-    'Connection': 'keep-alive',
     'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
     'Accept':
         'text/html,application/xhtml+xml,application/xml;q=0.9,application/dash+xml,application/vnd.apple.mpegurl;q=0.8,*/*;q=0.7',
@@ -242,6 +249,7 @@ Map<String, String> mergePlaybackHeaders(
       putHeader(key.toString(), value?.toString() ?? '');
     });
   }
+  merged.removeWhere((key, _) => _hopByHopHeaders.contains(key.toLowerCase()));
   if (_isGatewayPage(streamUrl)) putHeader('X-Requested-With', playbackAppPackageMarker);
   return merged;
 }

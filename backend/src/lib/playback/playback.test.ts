@@ -160,9 +160,11 @@ assert.equal(withGateway.some((item) => item.headers.Referer === 'https://cdn.te
 // When the gateway and the CDN share a host the pairs collapse instead of repeating.
 const sameHost = mediaHeaderAttempts('https://nur.test/a.mpd', 'https://nur.test/', 'https://nur.test');
 assert.equal(sameHost.length, 4);
-// Ranged requests keep their Range on every attempt.
+// Ranged requests keep their Range and disable compression on every segment attempt.
 assert.equal(
-  mediaHeaderAttempts('https://cdn.test/a.m4s', '', '', 'bytes=0-9').every((item) => item.headers.Range === 'bytes=0-9'),
+  mediaHeaderAttempts('https://cdn.test/a.m4s', '', '', 'bytes=0-9').every(
+    (item) => item.headers.Range === 'bytes=0-9' && item.headers['Accept-Encoding'] === 'identity',
+  ),
   true,
 );
 

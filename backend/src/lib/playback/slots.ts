@@ -91,6 +91,8 @@ export async function saveSlots(pool: DbPool, slots: PlaybackSlot[]): Promise<vo
     return !hit || hit.exp <= Date.now() || !sameSlot(hit.slot, slot);
   });
   if (!fresh.length) return;
+  // Populate memory immediately so concurrent segment requests never wait on Postgres.
+  for (const slot of fresh) remember(slot);
   const now = Date.now();
   if (now - lastCleanup > CLEANUP_EVERY_MS) {
     lastCleanup = now;
@@ -115,9 +117,17 @@ export async function saveSlots(pool: DbPool, slots: PlaybackSlot[]): Promise<vo
          expires_at = EXCLUDED.expires_at`,
       values,
     );
-    // Remember only after the write succeeded, so memory never claims more than the database holds.
-    for (const slot of chunk) remember(slot);
   }
+}
+
+/**
+ * Remember live HLS segment slots in memory immediately and persist to Postgres
+ * in the background so playlist refreshes never block on DB latency.
+ */
+export function saveSlotsNonBlocking(pool: DbPool, slots: PlaybackSlot[], onError?: (err: unknown) => void): void {
+  void saveSlots(pool, slots).catch((err) => {
+    onError?.(err);
+  });
 }
 
 export async function loadSlot(pool: DbPool, id: string): Promise<PlaybackSlot | null> {
