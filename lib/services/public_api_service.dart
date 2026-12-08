@@ -182,8 +182,12 @@ class PublicApiService {
   late final SecurePlaybackClient secure;
 
   /// Fetches the stream for [channel] from the server at play time (premium enforced server-side).
-  Future<Channel> resolvePlayback({required String deviceId, required Channel channel}) =>
-      secure.resolve(deviceId: deviceId, channel: channel);
+  Future<Channel> resolvePlayback({
+    required String deviceId,
+    required Channel channel,
+    bool preferDirect = false,
+  }) =>
+      secure.resolve(deviceId: deviceId, channel: channel, preferDirect: preferDirect);
 
   /// True when the app talks to a machine-local Washa API (dev checkout without SonicPesa).
   bool get isLocalDevelopment => PaymentConfig.isLocalApiHost(baseUrl);

@@ -94,7 +94,7 @@ export async function saveSlots(pool: DbPool, slots: PlaybackSlot[]): Promise<vo
   const now = Date.now();
   if (now - lastCleanup > CLEANUP_EVERY_MS) {
     lastCleanup = now;
-    await pool.query(`DELETE FROM playback_slots WHERE expires_at < now()`).catch(() => undefined);
+    void pool.query(`DELETE FROM playback_slots WHERE expires_at < now()`).catch(() => undefined);
   }
   const chunkSize = 40;
   for (let i = 0; i < fresh.length; i += chunkSize) {

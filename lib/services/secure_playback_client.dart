@@ -109,62 +109,76 @@ class SecurePlaybackClient {
 
   Future<void> _openSession(String deviceId) async {
     await AppIdentity.ensureLoaded();
-    final chalRes = await http
-        .post(
-          Uri.parse('$baseUrl/api/v1/public/session/challenge'),
-          headers: const {'Content-Type': 'application/json'},
-          body: '{}',
-        )
-        .timeout(_timeout);
-    _throwForStatus(chalRes);
-    final challenge = (jsonDecode(chalRes.body) as Map)['challenge']?.toString() ?? '';
-    if (challenge.isEmpty) throw const PlaybackAccessException(PlaybackDenial.network);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final chalRes = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/public/session/challenge'),
+            headers: const {'Content-Type': 'application/json'},
+            body: '{}',
+          )
+          .timeout(_timeout);
+      _throwForStatus(chalRes);
+      final challenge = (jsonDecode(chalRes.body) as Map)['challenge']?.toString() ?? '';
+      if (challenge.isEmpty) throw const PlaybackAccessException(PlaybackDenial.network);
 
-    final Map<Object?, Object?>? proof;
-    try {
-      proof = await _native.invokeMapMethod<Object?, Object?>('signSession', {
-        'challenge': challenge,
-        'deviceId': deviceId,
-      });
-    } on PlatformException catch (e) {
-      debugPrint('WashaPlayback signSession failed code=${e.code} message=${e.message}');
-      throw PlaybackAccessException(
-        e.code == 'untrusted_device' ? PlaybackDenial.untrustedDevice : PlaybackDenial.unsupportedPlatform,
-      );
-    } on MissingPluginException {
-      throw const PlaybackAccessException(PlaybackDenial.unsupportedPlatform);
+      final Map<Object?, Object?>? proof;
+      try {
+        proof = await _native.invokeMapMethod<Object?, Object?>('signSession', {
+          'challenge': challenge,
+          'deviceId': deviceId,
+        });
+      } on PlatformException catch (e) {
+        debugPrint('WashaPlayback signSession failed code=${e.code} message=${e.message}');
+        throw PlaybackAccessException(
+          e.code == 'untrusted_device' ? PlaybackDenial.untrustedDevice : PlaybackDenial.unsupportedPlatform,
+        );
+      } on MissingPluginException {
+        throw const PlaybackAccessException(PlaybackDenial.unsupportedPlatform);
+      }
+      if (proof == null) throw const PlaybackAccessException(PlaybackDenial.unsupportedPlatform);
+
+      final res = await http
+          .post(
+            Uri.parse('$baseUrl/api/v1/public/session'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'challenge': challenge,
+              'device_id': deviceId,
+              'package': proof['package'],
+              'cert_sha256': proof['cert_sha256'],
+              'flags': proof['flags'],
+              'signature': proof['signature'],
+              ...AppIdentity.bodyFields(),
+            }),
+          )
+          .timeout(_timeout);
+      if (res.statusCode == 401 && attempt == 0) {
+        String err = '';
+        try {
+          err = (jsonDecode(res.body) as Map)['error']?.toString() ?? '';
+        } catch (_) {}
+        if (err == 'expired_challenge' || err == 'replayed_challenge') continue;
+      }
+      _throwForStatus(res);
+      final map = jsonDecode(res.body) as Map<String, dynamic>;
+      final token = map['token']?.toString() ?? '';
+      final sid = map['session_id']?.toString() ?? '';
+      final ttl = (map['expires_in'] as num?)?.toInt() ?? 3600;
+      if (token.isEmpty || sid.isEmpty) throw const PlaybackAccessException(PlaybackDenial.network);
+      _token = token;
+      _sessionId = sid;
+      _sessionDeviceId = deviceId;
+      _expiresAt = DateTime.now().add(Duration(seconds: ttl));
+      return;
     }
-    if (proof == null) throw const PlaybackAccessException(PlaybackDenial.unsupportedPlatform);
-
-    final res = await http
-        .post(
-          Uri.parse('$baseUrl/api/v1/public/session'),
-          headers: const {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'challenge': challenge,
-            'device_id': deviceId,
-            'package': proof['package'],
-            'cert_sha256': proof['cert_sha256'],
-            'flags': proof['flags'],
-            'signature': proof['signature'],
-            ...AppIdentity.bodyFields(),
-          }),
-        )
-        .timeout(_timeout);
-    _throwForStatus(res);
-    final map = jsonDecode(res.body) as Map<String, dynamic>;
-    final token = map['token']?.toString() ?? '';
-    final sid = map['session_id']?.toString() ?? '';
-    final ttl = (map['expires_in'] as num?)?.toInt() ?? 3600;
-    if (token.isEmpty || sid.isEmpty) throw const PlaybackAccessException(PlaybackDenial.network);
-    _token = token;
-    _sessionId = sid;
-    _sessionDeviceId = deviceId;
-    _expiresAt = DateTime.now().add(Duration(seconds: ttl));
   }
 
   /// Returns [channel] with its stream filled in, ready for the player. Never cache the result.
-  Future<Channel> resolve({required String deviceId, required Channel channel}) async {
+  Future<Channel> resolve({
+    required String deviceId,
+    required Channel channel,
+    bool preferDirect = false,
+  }) async {
     if (!supported) throw const PlaybackAccessException(PlaybackDenial.unsupportedPlatform);
     if (channel.apiId.isEmpty) throw const PlaybackAccessException(PlaybackDenial.unavailable);
 
@@ -186,7 +200,10 @@ class SecurePlaybackClient {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $_token',
               },
-              body: jsonEncode({'channel_id': channel.apiId}),
+              body: jsonEncode({
+                'channel_id': channel.apiId,
+                if (preferDirect) 'prefer_direct': true,
+              }),
             )
             .timeout(_timeout));
       } catch (_) {
@@ -218,6 +235,7 @@ class SecurePlaybackClient {
       final license = data['license_url']?.toString().trim() ?? '';
       final referer = data['referer']?.toString().trim() ?? '';
       final origin = data['origin']?.toString().trim() ?? '';
+      final nvAuth = data['nv_auth']?.toString().trim() ?? '';
       return channel.withResolvedStream(
         streamUrl: url,
         drm: parseChannelDrm(data['drm']),
@@ -226,6 +244,7 @@ class SecurePlaybackClient {
         headers: {
           if (referer.isNotEmpty) 'Referer': referer,
           if (origin.isNotEmpty) 'Origin': origin,
+          if (nvAuth.isNotEmpty) 'nv-authorizations': nvAuth,
         },
       );
     }

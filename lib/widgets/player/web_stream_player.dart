@@ -1099,10 +1099,10 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
         player.configure({
           abr: {
             enabled: true,
-            switchInterval: 24,
-            bandwidthUpgradeTarget: 0.95,
-            bandwidthDowngradeTarget: 0.75,
-            restrictions: { maxHeight: 720, maxBandwidth: 3500000 }
+            switchInterval: 8,
+            bandwidthUpgradeTarget: 0.85,
+            bandwidthDowngradeTarget: 0.70,
+            restrictions: { maxHeight: 1080, maxBandwidth: 8000000 }
           }
         });
         return true;
@@ -1120,7 +1120,7 @@ class _WebStreamPlayerState extends State<WebStreamPlayer> {
         return true;
       }
       try {
-        player.selectVariantTrack(chosen, false);
+        player.selectVariantTrack(chosen, !!clearBuffer);
       } catch (_) {
         return false;
       }

@@ -13,22 +13,30 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-/** OkHttp stack with disk cache so playback stores >15 segments and drops old segments in FIFO/LRU fashion. */
+/** OkHttp stack with disk cache so playback stores segments without caching live playlists. */
 @OptIn(UnstableApi::class)
 object StreamHttpClient {
-    private const val CONNECT_TIMEOUT_SEC = 20L
-    private const val READ_TIMEOUT_SEC = 30L
-    private const val WRITE_TIMEOUT_SEC = 20L
+    private const val CONNECT_TIMEOUT_SEC = 12L
+    private const val READ_TIMEOUT_SEC = 20L
+    private const val WRITE_TIMEOUT_SEC = 15L
     private const val MAX_CACHE_SIZE = 150L * 1024L * 1024L // 150MB media cache
 
     private var simpleCache: SimpleCache? = null
 
     val okHttpClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
             .writeTimeout(WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
@@ -85,17 +93,30 @@ object StreamHttpClient {
                 override fun open(dataSpec: DataSpec): Long {
                     val uriStr = dataSpec.uri.toString().lowercase()
                     val path = dataSpec.uri.path?.lowercase().orEmpty()
-                    // Never cache live playlists or manifests — must be fetched live from server
+                    // Never cache live playlists, manifests, or proxy playlist slots.
+                    val hasSegmentExt = path.endsWith(".ts") ||
+                        path.endsWith(".m4s") ||
+                        path.endsWith(".m4v") ||
+                        path.endsWith(".m4a") ||
+                        path.endsWith(".mp4") ||
+                        path.endsWith(".cmfv") ||
+                        path.endsWith(".cmfa") ||
+                        path.endsWith(".aac") ||
+                        path.endsWith(".key")
                     val isPlaylistOrManifest = uriStr.contains(".m3u8") ||
                         uriStr.contains(".mpd") ||
+                        uriStr.contains("t=m3u8") ||
                         uriStr.contains("/live/") ||
                         uriStr.contains("playlist") ||
                         uriStr.contains("manifest") ||
+                        uriStr.contains("/api/channels/") ||
+                        uriStr.contains("/api/playback/relay") ||
+                        (uriStr.contains("/api/playback/m/") && !hasSegmentExt) ||
                         path.endsWith(".m3u8") ||
                         path.endsWith(".m3u") ||
                         path.endsWith(".mpd")
 
-                    activeSource = if (isPlaylistOrManifest) {
+                    activeSource = if (isPlaylistOrManifest || !hasSegmentExt) {
                         upstreamSource
                     } else {
                         cacheSource

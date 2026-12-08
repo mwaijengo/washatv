@@ -29,6 +29,7 @@ class PlayerScreen extends StatefulWidget {
     required this.onBack,
     required this.channels,
     required this.resolveStream,
+    this.resolveDirectStream,
     this.premium = false,
     this.onOpenSubscription,
     this.onBackHandlerChanged,
@@ -43,6 +44,7 @@ class PlayerScreen extends StatefulWidget {
 
   /// Fetches the playable stream from the server; returns null when access was denied (caller shows why).
   final Future<Channel?> Function(Channel channel) resolveStream;
+  final Future<Channel?> Function(Channel channel)? resolveDirectStream;
   final ValueChanged<PlayerBackHandler?>? onBackHandlerChanged;
   final ValueChanged<bool>? onFullscreenChanged;
 
@@ -54,7 +56,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   static const _defaultLanguages = <String>['sw', 'en'];
   static const _baseQualities = <String>['360p', '480p', '720p', '1080p'];
   static const _langLabels = LanguagePickerSheet.labels;
-  static const _loadTimeout = Duration(seconds: 30);
+  static const _loadTimeout = Duration(seconds: 20);
 
   final _streamController = WebStreamController();
 
@@ -64,6 +66,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   int _generation = 0;
   int _reloadToken = 0;
   bool _autoRetried = false;
+  bool _triedDirectFallback = false;
+  bool _triedWebFallback = false;
+  bool _userPickedQuality = false;
+  bool _userPickedLang = false;
 
   bool _controls = true;
   bool _playing = false;
@@ -173,19 +179,31 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   /// Resolves a fresh stream for [listed] and starts it. [initial] leaves the
   /// player when access is denied; later calls keep whatever is playing.
-  Future<void> _open(Channel listed, {required bool initial}) async {
+  Future<void> _open(
+    Channel listed, {
+    required bool initial,
+    bool preferDirect = false,
+    String engineOverride = '',
+  }) async {
     final generation = ++_generation;
     _listed = listed;
     _loadWatchdog?.cancel();
     setState(() {
       _resolving = true;
       _playerError = null;
-      if (initial) _source = null;
+      if (initial) {
+        _source = null;
+        _triedDirectFallback = false;
+        _triedWebFallback = false;
+      }
     });
 
     Channel? resolved;
     try {
-      resolved = await widget.resolveStream(listed);
+      final resolver = (preferDirect && widget.resolveDirectStream != null)
+          ? widget.resolveDirectStream!
+          : widget.resolveStream;
+      resolved = await resolver(listed);
     } catch (error) {
       if (!_alive(generation)) return;
       _showError('Imeshindikana kufungua chaneli. Angalia mtandao kisha jaribu tena.');
@@ -205,6 +223,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     final settings = AppSettingsService.instance;
     var source = PlaybackSource.fromChannel(
       resolved,
+      playerEngine: engineOverride,
       initialQuality: _qualityFor(settings),
     );
     try {
@@ -234,6 +253,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _playing = false;
     _humanCheck = false;
     _defaultsApplied = false;
+    _userPickedQuality = false;
+    _userPickedLang = false;
     _position = 0;
     _duration = 0;
     _lang = 'sw';
@@ -266,6 +287,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   Future<void> _retry() {
     final channel = _currentOrNull;
     if (channel == null) return Future<void>.value();
+    _triedDirectFallback = false;
+    _triedWebFallback = false;
+    _autoRetried = false;
     return _open(channel, initial: false);
   }
 
@@ -330,10 +354,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   Future<void> _applySmartDefaults() async {
     if (_defaultsApplied) return;
     _defaultsApplied = true;
-    final initial = _source?.initialQuality ?? PlaybackSource.defaultQuality;
-    _quality = initial;
-    await _streamController.setQuality(initial);
-    await _streamController.setLanguage('sw');
+    if (!_userPickedQuality) {
+      final initial = _source?.initialQuality ?? PlaybackSource.defaultQuality;
+      _quality = initial;
+      await _streamController.setQuality(initial);
+    }
+    if (!_userPickedLang) {
+      await _streamController.setLanguage('sw');
+    }
     if (_fitMode != 'kamili') await _streamController.setFit(_fitMode);
   }
 
@@ -370,7 +398,25 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _loadWatchdog?.cancel();
     _rebufferTimer?.cancel();
     final src = _source;
-    // Play links are short-lived: try once more with a freshly signed link.
+    final channel = _currentOrNull;
+    // If the server relay failed (e.g. CDN blocked datacenter IP), ask the API
+    // for the direct stream so the phone opens it from its own IP.
+    if (!_triedDirectFallback &&
+        src != null &&
+        channel != null &&
+        isApiPlayUrl(src.url) &&
+        widget.resolveDirectStream != null) {
+      _triedDirectFallback = true;
+      unawaited(_open(channel, initial: false, preferDirect: true));
+      return;
+    }
+    // If native ExoPlayer failed on a direct/gateway stream, fall back once to WebView.
+    if (!_triedWebFallback && src != null && channel != null && _usesNative(src) && !isApiPlayUrl(src.url)) {
+      _triedWebFallback = true;
+      unawaited(_open(channel, initial: false, preferDirect: _triedDirectFallback, engineOverride: 'webview'));
+      return;
+    }
+    // Otherwise try once more with a freshly signed link.
     if (!_autoRetried && src != null && !_usesWebEmbed(src)) {
       _autoRetried = true;
       unawaited(_retry());
@@ -520,6 +566,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
     if (!channel.hasStream) return;
     _autoRetried = false;
+    _triedDirectFallback = false;
+    _triedWebFallback = false;
     unawaited(_open(channel, initial: false));
   }
 
@@ -546,6 +594,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     );
     if (!mounted) return;
     if (picked != null && picked != _lang) {
+      _userPickedLang = true;
       setState(() => _lang = picked);
       await _streamController.setLanguage(picked);
     }
@@ -562,6 +611,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     );
     if (!mounted) return;
     if (picked != null && picked != _quality) {
+      _userPickedQuality = true;
       setState(() => _quality = picked);
       await _streamController.setQuality(picked);
     }

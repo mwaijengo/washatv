@@ -16,7 +16,7 @@ import { normalizeUserPremiumWindows, PREMIUM_ACTIVE_SQL } from '../lib/premiumA
 import { buildAppUpdatePayload, fetchAppUpdateSettings } from '../lib/appUpdatePolicy.js';
 import { clientIp, ipTag } from '../lib/clientIp.js';
 import { presentChannelPlayback, publicBaseUrl } from '../lib/playback/present.js';
-import { normalizeHeaderHint } from '../lib/playback/resolve.js';
+import { normalizeHeaderHint, resolvePlaybackSource } from '../lib/playback/resolve.js';
 import { touchLastSeen } from '../lib/presence.js';
 
 const PLAYBACK_PAYLOAD_TTL_MS = 5 * 60_000;
@@ -74,8 +74,8 @@ export async function registerViewerSecurityRoutes(
   const certAllowList = allowedCertDigests(env);
   const blockedFlags = blockedClientFlags(env);
 
-  const challengeLimiter = new FixedWindowLimiter(120, 60_000);
-  const sessionDeviceLimiter = new FixedWindowLimiter(30, 3_600_000);
+  const challengeLimiter = new FixedWindowLimiter(600, 60_000);
+  const sessionDeviceLimiter = new FixedWindowLimiter(60, 3_600_000);
   const playbackDeviceLimiter = new FixedWindowLimiter(env.PLAYBACK_RESOLVES_PER_HOUR, 3_600_000);
   const playbackIpLimiter = new FixedWindowLimiter(env.PLAYBACK_RESOLVES_PER_HOUR * 40, 3_600_000);
 
@@ -175,7 +175,7 @@ export async function registerViewerSecurityRoutes(
     return { ok: true, token, session_id: sid, expires_in: env.VIEWER_SESSION_TTL_SECONDS };
   });
 
-  app.post<{ Body: { channel_id?: string } }>(
+  app.post<{ Body: { channel_id?: string; prefer_direct?: boolean } }>(
     '/api/v1/public/playback',
     { preHandler: viewerPre },
     async (req, reply) => {
@@ -183,6 +183,7 @@ export async function registerViewerSecurityRoutes(
       const viewer = (req as FastifyRequest & { viewer: ViewerClaims }).viewer;
       touchLastSeen(pool, viewer.sub);
       const channelId = String(req.body?.channel_id ?? '').trim();
+      const preferDirect = req.body?.prefer_direct === true;
       if (!channelId || channelId.length > 64) {
         return reply.code(400).send({ error: 'channel_id is required' });
       }
@@ -230,6 +231,35 @@ export async function registerViewerSecurityRoutes(
           [user.id],
         );
         if (!active.rowCount) return reply.code(402).send({ error: 'premium_required' });
+      }
+
+      if (preferDirect) {
+        const directResolved = await resolvePlaybackSource({
+          streamUrl: channel.stream_url,
+          drm: channel.drm,
+          clearKey: channel.drm_clear_key,
+          referer: channel.stream_referer,
+          origin: channel.stream_origin,
+        });
+        const hint = normalizeHeaderHint({ referer: channel.stream_referer, origin: channel.stream_origin });
+        const fallbackDrm = channel.drm_clear_key.trim()
+          ? 'clearkey'
+          : (channel.drm === 'widevine' ? 'widevine' : 'none');
+        return {
+          ok: true,
+          sealed: sealJson(playbackSealKey(env.APP_SIGNING_SECRET, viewer.sid, viewer.sub), {
+            channel_id: channel.id,
+            stream_url: directResolved?.mediaUrl ?? channel.stream_url.trim(),
+            drm: directResolved?.drm ?? fallbackDrm,
+            drm_clear_key: directResolved?.clearKey || channel.drm_clear_key.trim(),
+            license_url: directResolved?.licenseUrl ?? '',
+            nv_auth: directResolved?.nvAuth ?? '',
+            referer: directResolved?.referer || hint?.referer || '',
+            origin: directResolved?.origin || hint?.origin || '',
+            device_resolve: !directResolved,
+            exp: Date.now() + PLAYBACK_PAYLOAD_TTL_MS,
+          }),
+        };
       }
 
       const presented = await presentChannelPlayback({

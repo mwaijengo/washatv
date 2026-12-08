@@ -131,6 +131,17 @@ assert.match(paidPlay.stream_url, /\/api\/channels\/CH-prem\/play\.mpd\?/);
 assert.equal(paidPlay.drm, 'clearkey');
 assert.equal(paidPlay.drm_clear_key, 'kid:key');
 
+// Direct fallback when a relayed play URL fails due to CDN IP blocks.
+const directRes = await app.inject({
+  method: 'POST',
+  url: '/api/v1/public/playback',
+  headers: { authorization: `Bearer ${paid.token}`, 'x-real-ip': HOME_IP },
+  payload: { channel_id: 'CH-free', prefer_direct: true },
+});
+assert.equal(directRes.statusCode, 200);
+const directOpened = open(directRes.json().sealed, paid.session_id, 'WTV-PAID-22222222');
+assert.equal(directOpened.stream_url, 'https://cdn.test/free.m3u8');
+
 // Replayed challenge, forged signature, foreign cert/package, blocked flags, suspended device.
 const first = await openSession('WTV-FREE-11111111');
 const replay = await app.inject({ method: 'POST', url: '/api/v1/public/session', payload: first.body });

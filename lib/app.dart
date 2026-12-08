@@ -647,10 +647,10 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     switchScreen(_returnScreen);
   }
 
-  Future<Channel?> _resolveChannelStream(Channel channel) async {
+  Future<Channel?> _resolveChannelStream(Channel channel, {bool preferDirect = false}) async {
     try {
       final id = deviceId.isNotEmpty ? deviceId : await storage.getOrCreateDeviceId();
-      return await api.resolvePlayback(deviceId: id, channel: channel);
+      return await api.resolvePlayback(deviceId: id, channel: channel, preferDirect: preferDirect);
     } on PlaybackAccessException catch (e) {
       if (!mounted) return null;
       _scaffoldMessengerKey.currentState?.showSnackBar(
@@ -1577,6 +1577,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
           channels: channels,
           channel: selectedChannel,
           resolveStream: _resolveChannelStream,
+          resolveDirectStream: (c) => _resolveChannelStream(c, preferDirect: true),
           premium: premium,
           onOpenSubscription: subscriptionEnabled
               ? () => switchScreen(AppScreen.subscription)

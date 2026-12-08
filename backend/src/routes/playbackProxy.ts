@@ -18,8 +18,7 @@ type ChannelRow = {
 };
 
 function heightCap(drm: ResolvedPlayback['drm']): number {
-  if (drm === 'widevine') return 480;
-  if (drm === 'clearkey') return 720;
+  if (drm === 'widevine') return 720;
   return 10_000;
 }
 
@@ -54,7 +53,8 @@ function relayLink(base: string, secret: string, absolute: string, resolved: Res
     o: resolved.origin || undefined,
     exp: tokenExpiry(),
   });
-  return `${base}/api/playback/relay?e=${e}`;
+  const suffix = /\.m3u8?(\?|#|$)/i.test(absolute) ? '&t=m3u8' : '';
+  return `${base}/api/playback/relay?e=${e}${suffix}`;
 }
 
 function requestRange(req: FastifyRequest): string {
@@ -220,7 +220,8 @@ export async function registerPlaybackProxyRoutes(
         const base = publicBaseUrl(req, env);
         const rewritten = rewriteHls(text, target, (absolute) => {
           const id = remember(secret, pending, 'file', absolute, slot.referer, slot.origin);
-          return `${base}/api/playback/m/${id}`;
+          const suffix = /\.m3u8?(\?|#|$)/i.test(absolute) ? '?t=m3u8' : '';
+          return `${base}/api/playback/m/${id}${suffix}`;
         });
         await saveSlots(pool, pending);
         reply.header('Cache-Control', 'no-store');
@@ -320,7 +321,7 @@ export async function registerPlaybackProxyRoutes(
     kind: 'dash' | 'hls',
   ) {
     try {
-      let text = kind === 'dash' ? takePrimedManifest(resolved.mediaUrl) : null;
+      let text = takePrimedManifest(resolved.mediaUrl);
       if (text === null) {
         const res = await fetchUpstream(resolved.mediaUrl, resolved.referer, resolved.origin);
         if (!res.ok) {
@@ -375,7 +376,8 @@ export async function registerPlaybackProxyRoutes(
       }
       const rewritten = rewriteHls(text, resolved.mediaUrl, (absolute) => {
         const id = remember(secret, pending, 'file', absolute, referer, origin);
-        return `${base}/api/playback/m/${id}`;
+        const suffix = /\.m3u8?(\?|#|$)/i.test(absolute) ? '?t=m3u8' : '';
+        return `${base}/api/playback/m/${id}${suffix}`;
       });
       await saveSlots(pool, pending);
       return reply.type('application/vnd.apple.mpegurl').send(rewritten);

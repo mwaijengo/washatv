@@ -12,6 +12,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -19,6 +20,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
@@ -239,10 +241,10 @@ class NativeStreamPlayer(
         val selector = DefaultTrackSelector(
             context,
             AdaptiveTrackSelection.Factory(
-                /* minDurationForQualityIncreaseMs = */ 12_000,
-                /* maxDurationForQualityDecreaseMs = */ 8_000,
-                /* minDurationToRetainAfterDiscardMs = */ 15_000,
-                /* bandwidthFraction = */ 0.7f,
+                /* minDurationForQualityIncreaseMs = */ 4_000,
+                /* maxDurationForQualityDecreaseMs = */ 4_000,
+                /* minDurationToRetainAfterDiscardMs = */ 5_000,
+                /* bandwidthFraction = */ 0.75f,
             ),
         )
         selector.parameters = selector.buildUponParameters()
@@ -265,7 +267,17 @@ class NativeStreamPlayer(
             .setBackBuffer(BACK_BUFFER_MS, true)
             .build()
 
-        val renderers = DefaultRenderersFactory(context).apply {
+        val renderers = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink? {
+                val base = super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                    ?: return null
+                return DiscontinuityTolerantAudioSink(base)
+            }
+        }.apply {
             setEnableDecoderFallback(true)
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         }
@@ -320,13 +332,26 @@ class NativeStreamPlayer(
                 builder.setMimeType("application/x-mpegurl")
                 builder.setLiveConfiguration(
                     MediaItem.LiveConfiguration.Builder()
-                        .setTargetOffsetMs(15_000)
-                        .setMinOffsetMs(2_000)
-                        .setMaxOffsetMs(60_000)
+                        .setTargetOffsetMs(12_000)
+                        .setMinOffsetMs(4_000)
+                        .setMaxOffsetMs(35_000)
+                        .setMinPlaybackSpeed(1f)
+                        .setMaxPlaybackSpeed(1f)
                         .build(),
                 )
             }
-            Format.DASH -> builder.setMimeType("application/dash+xml")
+            Format.DASH -> {
+                builder.setMimeType("application/dash+xml")
+                builder.setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setTargetOffsetMs(20_000)
+                        .setMinOffsetMs(10_000)
+                        .setMaxOffsetMs(45_000)
+                        .setMinPlaybackSpeed(1f)
+                        .setMaxPlaybackSpeed(1f)
+                        .build(),
+                )
+            }
             Format.PROGRESSIVE -> {
                 val path = url.substringBefore('?').substringBefore('#').lowercase()
                 when {
@@ -439,7 +464,7 @@ class NativeStreamPlayer(
         )
         val factory = when (format) {
             Format.DASH -> DashMediaSource.Factory(dataSource)
-                .setFallbackTargetLiveOffsetMs(12_000)
+                .setFallbackTargetLiveOffsetMs(20_000)
                 .setLoadErrorHandlingPolicy(retryPolicy())
             Format.HLS -> HlsMediaSource.Factory(dataSource)
                 .setAllowChunklessPreparation(false)
@@ -473,22 +498,56 @@ class NativeStreamPlayer(
         val builder = selector.parameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
         if (quality.equals("Auto", ignoreCase = true)) {
             builder
+                .setMinVideoSize(0, 0)
                 .setMaxVideoSize(Int.MAX_VALUE, AUTO_MAX_HEIGHT)
                 .setMaxVideoBitrate(AUTO_MAX_BITRATE)
                 .setForceHighestSupportedBitrate(false)
+            selector.parameters = builder.build()
+            return
+        }
+        val targetHeight = quality.filter { it.isDigit() }.toIntOrNull() ?: DEFAULT_MAX_HEIGHT
+        val tracks = exoPlayer?.currentTracks
+        var bestGroup: Tracks.Group? = null
+        var bestIndex = -1
+        var bestDiff = Int.MAX_VALUE
+        var bestHeight = Int.MAX_VALUE
+        if (tracks != null) {
+            for (group in tracks.groups) {
+                if (group.type != C.TRACK_TYPE_VIDEO) continue
+                for (i in 0 until group.length) {
+                    if (!group.isTrackSupported(i)) continue
+                    val h = group.getTrackFormat(i).height
+                    if (h <= 0) continue
+                    val diff = kotlin.math.abs(h - targetHeight)
+                    if (diff < bestDiff || (diff == bestDiff && h <= targetHeight && bestHeight > targetHeight)) {
+                        bestDiff = diff
+                        bestHeight = h
+                        bestGroup = group
+                        bestIndex = i
+                    }
+                }
+            }
+        }
+        if (bestGroup != null && bestIndex >= 0) {
+            builder
+                .setMinVideoSize(0, 0)
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setForceHighestSupportedBitrate(false)
+                .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIndex))
         } else {
-            val height = quality.filter { it.isDigit() }.toIntOrNull() ?: DEFAULT_MAX_HEIGHT
             val bitrate = when {
-                height <= 240 -> 400_000
-                height <= 360 -> 900_000
-                height <= 480 -> 1_600_000
-                height <= 720 -> 3_500_000
+                targetHeight <= 240 -> 500_000
+                targetHeight <= 360 -> 1_100_000
+                targetHeight <= 480 -> 2_000_000
+                targetHeight <= 720 -> 4_500_000
                 else -> Int.MAX_VALUE
             }
             builder
-                .setMaxVideoSize(Int.MAX_VALUE, height)
+                .setMinVideoSize(0, (targetHeight - 60).coerceAtLeast(0))
+                .setMaxVideoSize(Int.MAX_VALUE, targetHeight + 60)
                 .setMaxVideoBitrate(bitrate)
-                .setForceHighestSupportedBitrate(false)
+                .setForceHighestSupportedBitrate(true)
         }
         selector.parameters = builder.build()
     }
@@ -531,24 +590,36 @@ class NativeStreamPlayer(
 
     override fun onTracksChanged(tracks: Tracks) {
         val heights = linkedSetOf<Int>()
+        var selectedHeight = 0
         for (group in tracks.groups) {
             if (group.type != C.TRACK_TYPE_VIDEO) continue
             for (i in 0 until group.length) {
                 if (!group.isTrackSupported(i)) continue
                 val height = group.getTrackFormat(i).height
-                if (height > 0) heights.add(height)
+                if (height > 0) {
+                    heights.add(height)
+                    if (group.isTrackSelected(i)) selectedHeight = height
+                }
             }
         }
+        if (heights.isEmpty()) return
         val key = heights.sorted().joinToString(",")
-        if (key == lastHeightsKey) return
-        lastHeightsKey = key
+        if (key != lastHeightsKey) {
+            lastHeightsKey = key
+            applyQuality(pendingQuality)
+        }
+        val activeQuality = when {
+            pendingQuality.equals("Auto", ignoreCase = true) -> "Auto"
+            selectedHeight > 0 -> "${selectedHeight}p"
+            else -> pendingQuality
+        }
         val qualities = heights.sorted().map { "${it}p" } + "Auto"
         emit(
             mapOf(
                 "type" to "tracks",
                 "qualities" to qualities,
                 "languages" to listOf("sw", "en"),
-                "activeQuality" to pendingQuality,
+                "activeQuality" to activeQuality,
                 "activeLanguage" to pendingLanguage,
             ),
         )
@@ -681,14 +752,14 @@ class NativeStreamPlayer(
         private const val TAG = "WashaPlayer"
         private const val METHOD = "washatv/native_player"
         private const val EVENTS = "washatv/native_player_events"
-        private const val MIN_BUFFER_MS = 45_000
-        private const val MAX_BUFFER_MS = 90_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 500
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
-        private const val BACK_BUFFER_MS = 30_000
+        private const val MIN_BUFFER_MS = 30_000
+        private const val MAX_BUFFER_MS = 75_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 1_000
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
+        private const val BACK_BUFFER_MS = 15_000
         private const val DEFAULT_MAX_HEIGHT = 360
-        private const val DEFAULT_MAX_BITRATE = 900_000
-        private const val AUTO_MAX_HEIGHT = 720
-        private const val AUTO_MAX_BITRATE = 3_500_000
+        private const val DEFAULT_MAX_BITRATE = 1_100_000
+        private const val AUTO_MAX_HEIGHT = 1080
+        private const val AUTO_MAX_BITRATE = 8_000_000
     }
 }

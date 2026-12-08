@@ -51,7 +51,7 @@ const envSchema = z.object({
   BLOCKED_CLIENT_FLAGS: z.string().default('dbg,hook'),
   /** Transitional only: keep raw stream URLs in the public catalog for builds released before secure playback. */
   LEGACY_CATALOG_STREAMS: boolFromEnv,
-  PLAYBACK_RESOLVES_PER_HOUR: z.coerce.number().int().positive().default(150),
+  PLAYBACK_RESOLVES_PER_HOUR: z.coerce.number().int().positive().default(300),
   VIEWER_SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(2 * 3600),
   /** Viewer tokens only work from the network they were issued on (app silently re-signs after a network change). */
   VIEWER_IP_BINDING: boolFromEnv.default('true'),

@@ -21,7 +21,14 @@ function isPlaylist(url: string): boolean {
 
 async function isUsablePlaylist(url: string, res: Response): Promise<boolean> {
   const kind = playlistKind(url);
-  if (!kind) return true;
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (!kind) {
+    if (contentType.includes('text/html') && !/\.html?(\?|#|$)/i.test(url)) {
+      const head = (await res.clone().text()).trimStart().toLowerCase();
+      if (head.startsWith('<!doctype') || head.startsWith('<html')) return false;
+    }
+    return true;
+  }
   const body = await res.clone().text();
   if (kind === 'hls') return /^\uFEFF?\s*#EXTM3U/.test(body);
   return /<MPD(?:\s|>)/i.test(body);
