@@ -3,6 +3,14 @@
  * Fixes to this file ship with the API — installed apps keep playing play.mpd.
  */
 
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  extractGatewayStream,
+  extractHandshakeConfig,
+  xorDecrypt,
+  type GatewayExtracted,
+} from './gatewayExtract.js';
+
 const CHROME_UA =
   'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 const EMBED_PACKAGE = 'com.washatv';
@@ -217,12 +225,46 @@ function fromApiJson(body: string, pageUrl: string): ResolvedPlayback | null {
   };
 }
 
+function fromExtracted(extracted: GatewayExtracted, pageUrl: string): ResolvedPlayback | null {
+  const media = httpUrl(extracted.streamUrl, pageUrl);
+  if (!media) return null;
+  const kind = mediaKind(media) ?? (media.toLowerCase().includes('.m3u8') ? 'hls' : 'dash');
+  const { origin, referer } = originOf(pageUrl);
+  const clearKey = extracted.clearKey.trim();
+  const licenseUrl = extracted.licenseUrl.trim() ? (httpUrl(extracted.licenseUrl.trim(), pageUrl) ?? '') : '';
+  const drm = drmOf('', clearKey, licenseUrl);
+  return {
+    mediaUrl: media,
+    kind,
+    drm,
+    clearKey: drm === 'clearkey' ? clearKey : '',
+    licenseUrl: drm === 'widevine' ? licenseUrl : '',
+    nvAuth: drm === 'widevine' ? extracted.authToken.trim() : '',
+    referer,
+    origin,
+  };
+}
+
+function clearKeysMapPayload(html: string): string {
+  const raw = /clearKeys\s*:\s*(\{[^}]+\})/i.exec(html)?.[1]?.trim() ?? '';
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return Object.entries(parsed)
+      .filter(([k, v]) => k.trim() && typeof v === 'string' && v.trim())
+      .map(([k, v]) => `${k.trim()}:${String(v).trim()}`)
+      .join(';');
+  } catch {
+    return '';
+  }
+}
+
 function extractEmbedded(html: string, pageUrl: string): ResolvedPlayback | null {
   const clearKey =
-    /["'](?:clear_?key|drmClearKey|drm_clear_key)["']\s*:\s*["']([^"']+)["']/i.exec(html)?.[1]?.trim() ??
-    '';
-  const mpd = /https?:\/\/[^"'\\\s>]+\.mpd(?:\?[^"'\\\s>]*)?/i.exec(html)?.[0];
-  const hls = /https?:\/\/[^"'\\\s>]+\.m3u8(?:\?[^"'\\\s>]*)?/i.exec(html)?.[0];
+    /["'](?:clear_?key|drmClearKey|drm_clear_key)["']\s*:\s*["']([^"']+)["']/i.exec(html)?.[1]?.trim() ||
+    clearKeysMapPayload(html);
+  const mpd = /https?:\\?\/\\?\/[^"'\\\s>]+\.mpd(?:\?[^"'\\\s>]*)?/i.exec(html)?.[0];
+  const hls = /https?:\\?\/\\?\/[^"'\\\s>]+\.m3u8(?:\?[^"'\\\s>]*)?/i.exec(html)?.[0];
   const media = unescapeUrl(mpd || hls || '');
   if (!media) return null;
   const { origin, referer } = originOf(pageUrl);
@@ -299,6 +341,10 @@ function findApiUrl(pageUrl: string, html: string): string | null {
   return next.toString();
 }
 
+/**
+ * Gateways answer to the official app package. The extra package headers match what the
+ * phone sent when it resolved these pages itself.
+ */
 const embedHeaders = (url: string, hint?: HeaderHint): Record<string, string> => {
   const own = originOf(url);
   const set = normalizeHeaderHint(hint);
@@ -307,11 +353,94 @@ const embedHeaders = (url: string, hint?: HeaderHint): Record<string, string> =>
   return {
     'User-Agent': CHROME_UA,
     Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9,sw;q=0.8',
     'X-Requested-With': EMBED_PACKAGE,
+    'x-package-id': EMBED_PACKAGE,
+    'x-app-package': EMBED_PACKAGE,
+    'X-Package-Name': EMBED_PACKAGE,
     Referer: referer,
     Origin: origin,
   };
 };
+
+async function resolveHandshake(
+  pageUrl: string,
+  html: string,
+  fetchImpl: FetchLike,
+  jar: Map<string, string>,
+  hint?: HeaderHint,
+): Promise<ResolvedPlayback | null> {
+  const cfg = extractHandshakeConfig(html);
+  if (!cfg) return null;
+  const hsPath =
+    /fetch\s*\(\s*["']([^"']*stream_handshake[^"']*)["']/i.exec(html)?.[1]?.trim() ||
+    'api/stream_handshake.php';
+  const hsUrl = absolutize(pageUrl, unescapeUrl(hsPath));
+  const did = `k2d_${randomBytes(16).toString('hex')}`;
+  const fp = createHash('sha256').update('1080x1920x24|8|8|Linux|en-US|Africa/Dar_es_Salaam').digest('hex');
+  const proof = createHash('sha256').update(`${cfg.challengeSig}|${did}|${fp}`).digest('hex');
+  const baseHeaders = embedHeaders(pageUrl, hint);
+  const own = originOf(pageUrl);
+  const existingCookie = cookieHeader(jar);
+  const cookies = [
+    ...(existingCookie ? [existingCookie] : []),
+    `k2_device_id=${encodeURIComponent(did)}`,
+    `k2_fp=${encodeURIComponent(fp)}`,
+  ].join('; ');
+  const res = await fetchImpl(hsUrl, {
+    method: 'POST',
+    headers: {
+      ...baseHeaders,
+      Accept: 'application/json, text/plain, */*',
+      'Content-Type': 'application/json',
+      'X-Device-Id': did,
+      'X-Device-Fingerprint': fp,
+      'X-App-Package': cfg.packageName,
+      Referer: pageUrl,
+      Origin: own.origin,
+      Cookie: cookies,
+    },
+    body: JSON.stringify({
+      challengeId: cfg.challengeId,
+      challengeExp: cfg.challengeExp,
+      challengeSig: cfg.challengeSig,
+      channelId: cfg.channelId,
+      packageName: cfg.packageName,
+      device_id: did,
+      fingerprint: fp,
+      hsToken: cfg.hsToken,
+      proof,
+    }),
+    redirect: 'follow',
+    signal: AbortSignal.timeout(12_000),
+  });
+  storeCookies(jar, res);
+  if (!res.ok) return null;
+  let json: Record<string, unknown>;
+  try {
+    const parsed = (await res.json()) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    json = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const keyPart = typeof json.keyPart === 'string' ? json.keyPart : '';
+  const payload = typeof json.payload === 'string' ? json.payload : '';
+  const streamUrl = keyPart && payload ? xorDecrypt(payload, keyPart) : '';
+  if (!streamUrl) return null;
+  const keys = typeof json.keys === 'string' ? json.keys : '';
+  const lic = typeof json.licenseUrl === 'string' ? json.licenseUrl : '';
+  const tok = typeof json.authToken === 'string' ? json.authToken : '';
+  return fromExtracted(
+    {
+      streamUrl,
+      clearKey: keys ? xorDecrypt(keys, keyPart) : '',
+      licenseUrl: lic ? xorDecrypt(lic, keyPart) : '',
+      authToken: tok ? xorDecrypt(tok, keyPart) : '',
+    },
+    pageUrl,
+  );
+}
 
 async function resolveGateway(
   pageUrl: string,
@@ -332,6 +461,26 @@ async function resolveGateway(
     const parsed = fromApiJson(bootstrap, page.url);
     if (parsed) return parsed;
   }
+  if (trimmed.startsWith('<?xml') || trimmed.startsWith('<MPD')) {
+    const { origin, referer } = originOf(page.url);
+    return {
+      mediaUrl: page.url,
+      kind: 'dash',
+      drm: 'none',
+      clearKey: '',
+      licenseUrl: '',
+      nvAuth: '',
+      referer,
+      origin,
+    };
+  }
+  const encrypted = extractGatewayStream(page.body);
+  if (encrypted) {
+    const parsed = fromExtracted(encrypted, page.url);
+    if (parsed) return parsed;
+  }
+  const handshake = await resolveHandshake(page.url, page.body, fetchImpl, jar, hint);
+  if (handshake) return handshake;
   const streamAssign = /streamUrl\s*=\s*["'](https?:\/\/[^"']+)["']/i.exec(page.body)?.[1];
   if (streamAssign) {
     const media = unescapeUrl(streamAssign);
@@ -355,7 +504,13 @@ async function resolveGateway(
     const headers = { ...embedHeaders(api, hint), Accept: 'application/json, text/plain, */*' };
     const body = await getText(fetchImpl, api, headers, jar);
     if (body) {
-      const parsed = fromApiJson(body.body, body.url) ?? extractEmbedded(body.body, body.url);
+      const parsed =
+        fromApiJson(body.body, body.url) ??
+        (() => {
+          const hidden = extractGatewayStream(body.body);
+          return hidden ? fromExtracted(hidden, body.url) : null;
+        })() ??
+        extractEmbedded(body.body, body.url);
       if (parsed) return parsed;
     }
   } else if (api) {

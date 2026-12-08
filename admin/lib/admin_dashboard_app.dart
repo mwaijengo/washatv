@@ -4570,7 +4570,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
           .timeout(const Duration(seconds: 45));
       if (res.statusCode == 404) {
         // Older API builds may not have the bulk route yet — fall back per user.
-        return _bulkRevokePremiumIdsSequentially(ids);
+        return await _bulkRevokePremiumIdsSequentially(ids);
       }
       if (res.statusCode < 200 || res.statusCode >= 300) {
         final body = res.body.trim();
@@ -5338,7 +5338,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                         Expanded(
                           child: DropdownButtonFormField<_AccessUnit>(
                             isExpanded: true,
-                            value: unit,
+                            initialValue: unit,
                             dropdownColor: AdminColors.bgSecondary,
                             decoration: _inputDeco(),
                             items: const [
@@ -5416,8 +5416,9 @@ class _AdminScaffoldState extends State<AdminScaffold>
                   final n = int.tryParse(customAmount.text.trim()) ?? 1;
                   if (n < 1) return;
                   final add = _durationFromUnit(n, unit);
+                  final context = ctx;
                   await _applyAdminDuration(u, add);
-                  Navigator.pop(ctx);
+                  if (context.mounted) Navigator.pop(context);
                 },
                 child: const Text('Ongeza muda'),
               ),
@@ -5434,8 +5435,9 @@ class _AdminScaffoldState extends State<AdminScaffold>
     return ActionChip(
       label: Text(label, style: const TextStyle(fontSize: 11)),
       onPressed: () async {
+        final context = ctx;
         await _applyAdminDuration(u, d);
-        Navigator.pop(ctx);
+        if (context.mounted) Navigator.pop(context);
       },
       backgroundColor: const Color(0xFF1A2332),
       side: const BorderSide(color: Color(0x33FFFFFF)),
@@ -5566,7 +5568,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                                   cacheWidth: cacheW,
                                   filterQuality: FilterQuality.low,
                                   gaplessPlayback: true,
-                                  errorBuilder: (_, __, ___) =>
+                                  errorBuilder: (_, _, _) =>
                                       _imageFallback(Icons.tv, 'Hakuna picha'),
                                 ),
                                 if (ch.status != 'active')
@@ -5938,7 +5940,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
               );
             },
             itemCount: filtered.length,
-            onReorder: _onSlidesListReorder,
+            onReorderItem: _onSlidesListReorder,
             itemBuilder: (context, i) {
               final s = filtered[i];
               final sourceIndex = _slides.indexWhere((e) => e.id == s.id);
@@ -5960,7 +5962,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: filtered.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            separatorBuilder: (_, _) => const SizedBox(height: 8),
             itemBuilder: (context, i) {
               final s = filtered[i];
               final sourceIndex = _slides.indexWhere((e) => e.id == s.id);
@@ -6028,7 +6030,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                       Image.network(
                         _safeImageUrl(s.imageUrl),
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
+                        errorBuilder: (_, _, _) =>
                             _slideThumbFallback(Icons.broken_image_outlined),
                       ),
                       if (!s.active)
@@ -6421,7 +6423,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                                   ),
                                 );
                               },
-                              errorBuilder: (_, __, ___) => _slideThumbFallback(
+                              errorBuilder: (_, _, _) => _slideThumbFallback(
                                 Icons.hide_image_outlined,
                               ),
                             ),
@@ -6590,7 +6592,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                   }
 
                   if (!mounted) return;
-                  Navigator.pop(ctx);
+                  Navigator.pop(context);
                   _showToast(
                     isEdit
                         ? 'Slide imehifadhiwa kwenye databesi'
@@ -6788,7 +6790,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       isExpanded: true,
-                      value: category,
+                      initialValue: category,
                       dropdownColor: AdminColors.bgSecondary,
                       decoration: _inputDeco().copyWith(
                         labelText: 'Jamii (kama kwenye app)',
@@ -6877,7 +6879,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                       ),
                       value: active,
                       activeThumbColor: AdminColors.accentSuccess,
-                      onChanged: (v) => setModal(() => active = v ?? false),
+                      onChanged: (v) => setModal(() => active = v),
                     ),
                     const SizedBox(height: 4),
                     Text('Malipo', style: _channelFormSectionStyle()),
@@ -6911,7 +6913,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                       ),
                       value: live,
                       activeThumbColor: const Color(0xFFEF4444),
-                      onChanged: (v) => setModal(() => live = v ?? true),
+                      onChanged: (v) => setModal(() => live = v),
                     ),
                     const SizedBox(height: 16),
                     Text(
@@ -6921,7 +6923,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                     const SizedBox(height: 8),
                     DropdownButtonFormField<String>(
                       isExpanded: true,
-                      value: drm,
+                      initialValue: drm,
                       dropdownColor: AdminColors.bgSecondary,
                       decoration: _inputDeco().copyWith(
                         labelText: 'Aina ya DRM',
@@ -7089,7 +7091,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                     }
                   }
                   if (!mounted) return;
-                  Navigator.pop(ctx);
+                  Navigator.pop(context);
                   _showToast(
                     isEdit ? 'Mabadiliko yamehifadhiwa' : 'Chaneli imeongezwa',
                     _ToastType.success,
@@ -10851,7 +10853,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
             child: ConstrainedBox(
               constraints: BoxConstraints(minWidth: constraints.maxWidth),
               child: DataTable(
-                headingRowColor: MaterialStateProperty.all(
+                headingRowColor: WidgetStateProperty.all(
                   AdminColors.bgSecondary,
                 ),
                 headingRowHeight: 42,
@@ -10905,7 +10907,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
             ],
           ),
         ),
-        if (action != null) action,
+        if (action case final a?) a else const SizedBox.shrink(),
       ],
     );
   }

@@ -67,7 +67,7 @@ class WashaAppBar extends StatelessWidget {
             ],
           ),
         ),
-        if (trailing != null) trailing!,
+        if (trailing case final Widget t) t,
         if (showAvatar) ...[
           const SizedBox(width: 10),
           _PremiumBadge(premium: premium),

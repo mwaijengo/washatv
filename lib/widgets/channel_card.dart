@@ -415,7 +415,7 @@ class _ChannelThumbnail extends StatelessWidget {
           if (progress == null) return child;
           return _ShimmerPlaceholder(progress: progress);
         },
-        errorBuilder: (_, __, ___) => Container(
+        errorBuilder: (_, _, _) => Container(
           color: AppTheme.surface,
           alignment: Alignment.center,
           child: Icon(
@@ -463,7 +463,7 @@ class _ShimmerPlaceholderState extends State<_ShimmerPlaceholder>
 
     return AnimatedBuilder(
       animation: _shimmer,
-      builder: (_, __) {
+      builder: (_, _) {
         return Container(
           decoration: BoxDecoration(
             gradient: LinearGradient(
@@ -531,7 +531,7 @@ class _LiveBadge extends StatelessWidget {
       left: 8,
       child: AnimatedBuilder(
         animation: pulse,
-        builder: (_, __) {
+        builder: (_, _) {
           return ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: BackdropFilter(
@@ -714,18 +714,17 @@ class _PlayOverlay extends StatelessWidget {
 }
 
 class _CategoryChip extends StatelessWidget {
-  const _CategoryChip({required this.category, this.compact = false});
+  const _CategoryChip({required this.category});
 
   final String category;
-  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final style = ChannelCategoryStyle.forCategory(category);
     return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 7 : 9,
-        vertical: compact ? 3 : 4,
+      padding: const EdgeInsets.symmetric(
+        horizontal: 9,
+        vertical: 4,
       ),
       decoration: BoxDecoration(
         color: style.color.withValues(alpha: 0.15),
@@ -735,13 +734,13 @@ class _CategoryChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(style.icon, size: compact ? 10 : 11, color: style.color),
-          SizedBox(width: compact ? 4 : 5),
+          Icon(style.icon, size: 11, color: style.color),
+          const SizedBox(width: 5),
           Text(
             channelCategoryLabel(category),
             style: AppTheme.labelSmall.copyWith(
               color: style.color,
-              fontSize: compact ? 8 : 9,
+              fontSize: 9,
             ),
           ),
         ],

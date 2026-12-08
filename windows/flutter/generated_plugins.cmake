@@ -4,7 +4,7 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   firebase_core
-  media_kit_video
+  flutter_inappwebview_windows
   url_launcher_windows
 )
 

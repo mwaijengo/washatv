@@ -27,7 +27,6 @@ import 'services/sonicpesa_payment_service.dart';
 import 'screens/settings_screen.dart';
 import 'services/app_cache_service.dart';
 import 'services/app_settings_service.dart';
-import 'services/native_android_player.dart';
 import 'services/storage_service.dart';
 import 'services/subscription_service.dart';
 import 'theme/app_theme.dart';
@@ -239,7 +238,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       try {
         final remote = await api.fetchBootstrap();
         remoteConfigVersion = _safeConfigVersion(remote.version);
-        remoteConfigSyncedAt = remote.configSyncedAt is int && remote.configSyncedAt >= 0
+        remoteConfigSyncedAt = remote.configSyncedAt >= 0
             ? remote.configSyncedAt
             : 0;
         bootstrapSyncSignature = remote.syncSignature;
@@ -367,11 +366,15 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     });
     _schedulePremiumExpiryCheck();
     _startLiveSyncAfterBoot();
+    // Open the viewer session now so the first channel tap skips challenge + signing.
+    if (fetchErr == null && deviceId.isNotEmpty) {
+      unawaited(api.secure.warmUp(deviceId));
+    }
   }
 
   int _safePollTick() {
     final t = configPollTick;
-    if (t is! int || t < 0) return 0;
+    if (t < 0) return 0;
     return t;
   }
 
@@ -380,7 +383,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
   }
 
   int _safeConfigVersion(int v) {
-    if (v is! int || v < 0) return 0;
+    if (v < 0) return 0;
     return v;
   }
 
@@ -530,7 +533,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       final nextPlans = remotePlans.isNotEmpty ? remotePlans : await loadUserPlans();
       setState(() {
         remoteConfigVersion = _safeConfigVersion(remote.version);
-        remoteConfigSyncedAt = remote.configSyncedAt is int && remote.configSyncedAt >= 0
+        remoteConfigSyncedAt = remote.configSyncedAt >= 0
             ? remote.configSyncedAt
             : 0;
         bootstrapSyncSignature = remote.syncSignature;
@@ -1554,11 +1557,6 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     );
   }
 
-  double _planAmount(Plan p) {
-    final digits = p.price.replaceAll(RegExp(r'[^0-9.]'), '');
-    return double.tryParse(digits) ?? 0;
-  }
-
   Widget _buildScreen() {
     switch (current) {
       case AppScreen.home:
@@ -1579,6 +1577,10 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
           channels: channels,
           channel: selectedChannel,
           resolveStream: _resolveChannelStream,
+          premium: premium,
+          onOpenSubscription: subscriptionEnabled
+              ? () => switchScreen(AppScreen.subscription)
+              : null,
           onBack: _leavePlayer,
           onBackHandlerChanged: (handler) => _playerBackHandler = handler,
           onFullscreenChanged: (value) {
@@ -1644,18 +1646,6 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _syncNativePlaybackSettings() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
-    try {
-      final settings = AppSettingsService.instance;
-      await NativeAndroidPlayer.syncUserPlaybackSettings(
-        dataSaver: settings.settings.dataSaver,
-        defaultQuality: settings.resolvePlaybackQuality(),
-        videoZoomMode: settings.settings.videoZoom.nativeMode,
-      );
-    } catch (_) {}
-  }
-
   Future<void> _clearAppCaches() async {
     await AppCacheService.instance.clearAll(api: api);
     if (!mounted) return;
@@ -1672,7 +1662,6 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       bootstrapFailureDetail = null;
     });
     await AppSettingsService.instance.load();
-    await _syncNativePlaybackSettings();
     await _syncViewerProfileFromServer();
     await _recoverPendingPayment(silent: true);
     await _tryRecoverPremiumFromServer();

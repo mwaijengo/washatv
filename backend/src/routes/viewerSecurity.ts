@@ -16,6 +16,7 @@ import { normalizeUserPremiumWindows, PREMIUM_ACTIVE_SQL } from '../lib/premiumA
 import { buildAppUpdatePayload, fetchAppUpdateSettings } from '../lib/appUpdatePolicy.js';
 import { clientIp, ipTag } from '../lib/clientIp.js';
 import { presentChannelPlayback, publicBaseUrl } from '../lib/playback/present.js';
+import { normalizeHeaderHint } from '../lib/playback/resolve.js';
 import { touchLastSeen } from '../lib/presence.js';
 
 const PLAYBACK_PAYLOAD_TTL_MS = 5 * 60_000;
@@ -241,7 +242,35 @@ export async function registerViewerSecurityRoutes(
         referer: channel.stream_referer,
         origin: channel.stream_origin,
       });
-      if (!presented) return reply.code(404).send({ error: 'stream_unavailable' });
+      if (!presented) {
+        let host = '';
+        try {
+          host = new URL(channel.stream_url).host;
+        } catch {
+          host = 'invalid-url';
+        }
+        req.log.warn({ channelId: channel.id, host }, 'playback: server could not resolve; device will resolve');
+        // Some gateways refuse datacenter addresses. The phone can open them, so hand the raw
+        // link over inside the same sealed, per-session payload (access was already checked above).
+        const hint = normalizeHeaderHint({ referer: channel.stream_referer, origin: channel.stream_origin });
+        const drm = channel.drm_clear_key.trim()
+          ? 'clearkey'
+          : (channel.drm === 'widevine' ? 'widevine' : 'none');
+        return {
+          ok: true,
+          sealed: sealJson(playbackSealKey(env.APP_SIGNING_SECRET, viewer.sid, viewer.sub), {
+            channel_id: channel.id,
+            stream_url: channel.stream_url.trim(),
+            drm,
+            drm_clear_key: channel.drm_clear_key.trim(),
+            license_url: '',
+            referer: hint?.referer ?? '',
+            origin: hint?.origin ?? '',
+            device_resolve: true,
+            exp: Date.now() + PLAYBACK_PAYLOAD_TTL_MS,
+          }),
+        };
+      }
 
       req.log.info(
         { deviceId: viewer.sub, channelId: channel.id, drm: presented.drm },

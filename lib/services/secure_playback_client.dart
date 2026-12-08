@@ -86,7 +86,25 @@ class SecurePlaybackClient {
 
   Future<void> _ensureSession(String deviceId) {
     if (_sessionValidFor(deviceId)) return Future.value();
-    return _sessionInFlight ??= _openSession(deviceId).whenComplete(() => _sessionInFlight = null);
+    return _sessionInFlight ??= _timed('session', () => _openSession(deviceId)).whenComplete(() => _sessionInFlight = null);
+  }
+
+  Future<T> _timed<T>(String label, Future<T> Function() action) async {
+    final watch = Stopwatch()..start();
+    try {
+      return await action();
+    } finally {
+      debugPrint('WashaPlayback $label took ${watch.elapsedMilliseconds}ms');
+    }
+  }
+
+  /// Opens the viewer session ahead of the first play tap. Failures are
+  /// ignored; [resolve] retries and reports them when the viewer actually plays.
+  Future<void> warmUp(String deviceId) async {
+    if (!supported || deviceId.isEmpty) return;
+    try {
+      await _ensureSession(deviceId);
+    } catch (_) {}
   }
 
   Future<void> _openSession(String deviceId) async {
@@ -161,7 +179,7 @@ class SecurePlaybackClient {
 
       final http.Response res;
       try {
-        res = await http
+        res = await _timed('request', () => http
             .post(
               Uri.parse('$baseUrl/api/v1/public/playback'),
               headers: {
@@ -170,7 +188,7 @@ class SecurePlaybackClient {
               },
               body: jsonEncode({'channel_id': channel.apiId}),
             )
-            .timeout(_timeout);
+            .timeout(_timeout));
       } catch (_) {
         throw const PlaybackAccessException(PlaybackDenial.network);
       }
@@ -198,11 +216,17 @@ class SecurePlaybackClient {
       if (url.isEmpty) throw const PlaybackAccessException(PlaybackDenial.unavailable);
       final key = data['drm_clear_key']?.toString().trim() ?? '';
       final license = data['license_url']?.toString().trim() ?? '';
+      final referer = data['referer']?.toString().trim() ?? '';
+      final origin = data['origin']?.toString().trim() ?? '';
       return channel.withResolvedStream(
         streamUrl: url,
         drm: parseChannelDrm(data['drm']),
         drmClearKey: key.isEmpty ? null : key,
         licenseUrl: license.isEmpty ? null : license,
+        headers: {
+          if (referer.isNotEmpty) 'Referer': referer,
+          if (origin.isNotEmpty) 'Origin': origin,
+        },
       );
     }
     throw const PlaybackAccessException(PlaybackDenial.network);

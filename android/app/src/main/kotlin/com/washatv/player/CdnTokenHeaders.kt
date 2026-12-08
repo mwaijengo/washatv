@@ -1,9 +1,10 @@
 package com.washatv.player
 
+import android.net.Uri
 import android.util.Base64
 import org.json.JSONObject
 
-/** Azam/Nagra `tok_<jwt>` URLs embed allowed Referer/Origin in the JWT payload `url` field. */
+/** Azam/Nagra `tok_<jwt>` URLs embed allowed Referer/Origin in the JWT `url` field. */
 object CdnTokenHeaders {
     private val tokPattern = Regex("""/tok_([^.]+)\.([^.]+)\.([^/]+)/""")
 
@@ -12,20 +13,17 @@ object CdnTokenHeaders {
         val payloadSegment = match.groupValues.getOrNull(2)?.trim().orEmpty()
         if (payloadSegment.isEmpty()) return null
         return try {
-            val jsonText = String(
-                Base64.decode(
-                    payloadSegment.replace('-', '+').replace('_', '/'),
-                    Base64.DEFAULT,
-                ),
-                Charsets.UTF_8,
-            )
+            var encoded = payloadSegment.replace('-', '+').replace('_', '/')
+            val pad = (4 - encoded.length % 4) % 4
+            encoded += "=".repeat(pad)
+            val jsonText = String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
             val payload = JSONObject(jsonText)
             val allowed = payload.optString("url")
                 .ifBlank { payload.optString("referer") }
                 .ifBlank { payload.optString("origin") }
                 .trim()
             if (allowed.isEmpty()) return null
-            val uri = android.net.Uri.parse(allowed)
+            val uri = Uri.parse(allowed)
             if (uri.scheme.isNullOrBlank() || uri.host.isNullOrBlank()) return null
             val port = when (uri.port) {
                 -1, 80, 443 -> ""

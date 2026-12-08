@@ -234,6 +234,66 @@ const relativeGateway = await resolvePlaybackSource(
 assert.equal(relativeGateway?.kind, 'hls');
 assert.equal(relativeGateway?.mediaUrl, 'https://relative-gateway.test/hls/live.m3u8?token=abc');
 
+// Gateway pages that hide the stream behind a base64 XOR (encryptedMpd + keyPart).
+const xor = (plain: string, key: string) =>
+  Buffer.from(Buffer.from(plain).map((b, i) => b ^ key.charCodeAt(i % key.length))).toString('base64');
+const encryptedPage = `<html><script>
+const keyPart = "k3yPart99";
+const encryptedMpd = "${xor('https://cdn.test/enc/live.mpd', 'k3yPart99')}";
+const encryptedClearKey = "${xor('aabbccddeeff00112233445566778899:00112233445566778899aabbccddeeff', 'k3yPart99')}";
+</script></html>`;
+const viaEncrypted = await resolvePlaybackSource(
+  { streamUrl: 'https://nur.test/v2/embed.php?app=a&key=b' },
+  (async () => new Response(encryptedPage, { status: 200 })) as typeof fetch,
+);
+assert.equal(viaEncrypted?.mediaUrl, 'https://cdn.test/enc/live.mpd');
+assert.equal(viaEncrypted?.kind, 'dash');
+assert.equal(viaEncrypted?.drm, 'clearkey');
+assert.equal(viaEncrypted?.clearKey, 'aabbccddeeff00112233445566778899:00112233445566778899aabbccddeeff');
+assert.equal(viaEncrypted?.referer, 'https://nur.test/');
+
+// Two-step k2 handshake gateway: window.__PLAYER_CONFIG__ -> POST api/stream_handshake.php -> XOR payload.
+const v2Key = 'C9aK2t8wS5m1vTvN3uR7hD4tV8s6c2b1x0y9z8w7v6u5t4s3r2q1';
+const hsConfig = xor(
+  JSON.stringify({
+    channelId: 5,
+    packageName: 'com.washatv',
+    challengeId: 'chal-1',
+    challengeExp: 1796696765,
+    challengeSig: 'sig-1',
+    hsToken: 'hs-1',
+  }),
+  v2Key,
+);
+const hsHtml = `<html><script>window.__PLAYER_CONFIG__ = "${hsConfig}";
+fetch('/v2/api/stream_handshake.php', { method: 'POST' });</script></html>`;
+const viaHandshake = await resolvePlaybackSource(
+  { streamUrl: 'https://nur.test/v2/player.php?channel=5' },
+  (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('stream_handshake.php')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      assert.equal(body.channelId, 5);
+      assert.equal(body.challengeId, 'chal-1');
+      assert.equal(typeof body.proof, 'string');
+      return new Response(
+        JSON.stringify({
+          success: true,
+          keyPart: 'hsKey123',
+          payload: xor('https://cdn.test/hs/manifest.mpd', 'hsKey123'),
+          keys: xor('11223344556677889900aabbccddeeff:ffeeddccbbaa00998877665544332211', 'hsKey123'),
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(hsHtml, { status: 200 });
+  }) as typeof fetch,
+);
+assert.equal(viaHandshake?.mediaUrl, 'https://cdn.test/hs/manifest.mpd');
+assert.equal(viaHandshake?.kind, 'dash');
+assert.equal(viaHandshake?.drm, 'clearkey');
+assert.equal(viaHandshake?.clearKey, '11223344556677889900aabbccddeeff:ffeeddccbbaa00998877665544332211');
+
 // Slots: a live playlist lists the same segments again and again. Only new ones may hit the database,
 // and a segment request for a known slot must not query at all.
 let dbCalls = 0;

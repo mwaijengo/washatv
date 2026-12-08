@@ -4,15 +4,22 @@ import android.net.Uri
 
 /** Mirrors Dart [playback_http_headers.dart]. */
 object PlaybackHttpHeaders {
+    const val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.107 Mobile Safari/537.36"
 
+    /** `/api/channels/{id}/play.*` accepts this user agent and nothing else. */
     const val EXO_PLAYER_USER_AGENT = "ExoPlayer"
 
-    private val API_PLAY_URL = Regex(
+    /** Gateways authorize embed pages via `X-Requested-With`. */
+    private const val APP_PACKAGE = "com.washatv"
+
+    private val apiPlayUrl = Regex(
         """/api/channels/[^/?#]+/play\.(mpd|m3u8|mp4)(\?|#|$)""",
         RegexOption.IGNORE_CASE,
     )
+    private val bareIpv4 = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
 
-    private val BROWSER_ONLY_HEADERS = setOf(
+    private val browserOnlyHeaders = setOf(
         "sec-fetch-dest",
         "sec-fetch-mode",
         "sec-fetch-site",
@@ -23,11 +30,21 @@ object PlaybackHttpHeaders {
         "sec-ch-ua-platform",
     )
 
-    /**
-     * Direct playlists, files, IPTV live paths, and plain HTTP streams.
-     * Page headers (Origin, Referer of the stream host) make these servers return 403.
-     * `.php` gateways and `tok_<jwt>` CDNs are not direct media.
-     */
+    private val iptvPortPath = Regex(
+        """^https?://[^/]+:\d{2,5}/(live|stream|play|hls|iptv|channel|ch)/""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val iptvPortTriple = Regex(
+        """^https?://[^/]+:\d{2,5}/[^/]+/[^/]+/[^/?#]+$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val iptvHostPath = Regex(
+        """^https?://[^/]+/(live|stream|play|hls|iptv|channel|ch)/[^/?#]+""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isApiPlayUrl(rawUrl: String): Boolean = apiPlayUrl.containsMatchIn(rawUrl.trim())
+
     fun isDirectMediaUrl(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return false
@@ -46,13 +63,11 @@ object PlaybackHttpHeaders {
         ) {
             return true
         }
-        if (StreamUrlClassifier.isLikelyIptvLiveUrl(trimmed)) return true
+        if (isLikelyIptvLiveUrl(trimmed)) return true
         val scheme = uri.scheme?.lowercase().orEmpty()
         if (scheme == "http" && !isDocumentPath(path)) return true
         return false
     }
-
-    fun isApiPlayUrl(rawUrl: String): Boolean = API_PLAY_URL.containsMatchIn(rawUrl.trim())
 
     fun defaultsForUrl(rawUrl: String): Map<String, String> {
         val trimmed = rawUrl.trim()
@@ -61,7 +76,14 @@ object PlaybackHttpHeaders {
         if (uri.scheme.isNullOrBlank() || uri.host.isNullOrBlank()) return emptyMap()
         if (!uri.scheme.equals("http", ignoreCase = true) &&
             !uri.scheme.equals("https", ignoreCase = true)
-        ) return emptyMap()
+        ) {
+            return emptyMap()
+        }
+
+        val port = when (uri.port) {
+            -1, 80, 443 -> ""
+            else -> ":${uri.port}"
+        }
 
         if (isApiPlayUrl(trimmed)) {
             return linkedMapOf(
@@ -71,18 +93,22 @@ object PlaybackHttpHeaders {
         }
 
         if (isDirectMediaUrl(trimmed)) {
-            return linkedMapOf(
-                "User-Agent" to OrizonStreamClient.USER_AGENT,
+            val headers = linkedMapOf(
+                "User-Agent" to USER_AGENT,
                 "Accept" to "*/*",
                 "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
                 "Connection" to "keep-alive",
             )
+            val host = uri.host.orEmpty()
+            // Bare-IP IPTV panels answer 403 unless the request names their own origin.
+            if (isBareIp(host)) {
+                val ipOrigin = "${uri.scheme}://$host$port"
+                headers["Referer"] = "$ipOrigin/"
+                headers["Origin"] = ipOrigin
+            }
+            return headers
         }
 
-        val port = when (uri.port) {
-            -1, 80, 443 -> ""
-            else -> ":${uri.port}"
-        }
         val cdnOrigin = "${uri.scheme}://${uri.host}$port"
         val tokenPair = CdnTokenHeaders.refererOriginForUrl(trimmed)
         val referer = tokenPair?.first ?: "$cdnOrigin/"
@@ -91,25 +117,24 @@ object PlaybackHttpHeaders {
         val headers = linkedMapOf(
             "Referer" to referer,
             "Origin" to origin,
-            "User-Agent" to OrizonStreamClient.USER_AGENT,
+            "User-Agent" to USER_AGENT,
             "Connection" to "keep-alive",
             "Accept-Language" to "en-US,en;q=0.9,sw;q=0.8",
             "Accept" to
                 "text/html,application/xhtml+xml,application/xml;q=0.9," +
                 "application/dash+xml,application/vnd.apple.mpegurl;q=0.8,*/*;q=0.7",
         )
-        // Authorized embed pages expect the official app marker. Media scripts do not.
-        if (!StreamUrlClassifier.isDirectPhpMediaUrl(trimmed) &&
-            (StreamUrlClassifier.shouldUseWebViewForUrl(trimmed) ||
-                trimmed.contains(".php", ignoreCase = true))
-        ) {
-            headers["X-Requested-With"] = "com.washatv"
-        }
+        if (isGatewayPage(trimmed)) headers["X-Requested-With"] = APP_PACKAGE
         return headers
     }
 
     fun merge(sessionHeaders: Map<String, String>, streamUrl: String): LinkedHashMap<String, String> {
         val merged = LinkedHashMap<String, String>()
+        if (isApiPlayUrl(streamUrl)) {
+            merged["User-Agent"] = EXO_PLAYER_USER_AGENT
+            merged["Accept"] = "*/*"
+            return merged
+        }
         fun putHeader(rawName: String, rawValue: String) {
             val name = canonicalName(rawName.trim())
             val value = rawValue.trim()
@@ -119,36 +144,50 @@ object PlaybackHttpHeaders {
         }
         defaultsForUrl(streamUrl).forEach(::putHeader)
         sessionHeaders.forEach(::putHeader)
-        putHeader("User-Agent", merged["User-Agent"] ?: OrizonStreamClient.USER_AGENT)
-        putHeader("Accept", merged["Accept"] ?: "*/*")
-        putHeader("Connection", merged["Connection"] ?: "keep-alive")
+        if (isGatewayPage(streamUrl)) putHeader("X-Requested-With", APP_PACKAGE)
         if (isDirectMediaUrl(streamUrl)) {
-            val drop = merged.keys.filter { it.lowercase() in BROWSER_ONLY_HEADERS }
+            val drop = merged.keys.filter { it.lowercase() in browserOnlyHeaders }
             drop.forEach { merged.remove(it) }
             val host = runCatching { Uri.parse(streamUrl.trim()).host }.getOrNull()
                 ?.lowercase()
                 .orEmpty()
-            if (host.isNotEmpty()) {
+            if (host.isNotEmpty() && !isBareIp(host)) {
                 val originKey = merged.keys.firstOrNull { it.equals("Origin", ignoreCase = true) }
                 val refererKey = merged.keys.firstOrNull { it.equals("Referer", ignoreCase = true) }
-                if (originKey != null && merged[originKey].orEmpty().lowercase().contains(host)) {
+                val hasExplicitOrigin = sessionHeaders.keys.any { it.equals("Origin", ignoreCase = true) }
+                val hasExplicitReferer = sessionHeaders.keys.any { it.equals("Referer", ignoreCase = true) }
+                if (!hasExplicitOrigin && originKey != null && merged[originKey].orEmpty().lowercase().contains(host)) {
                     merged.remove(originKey)
                 }
-                if (refererKey != null && merged[refererKey].orEmpty().lowercase().contains(host)) {
+                if (!hasExplicitReferer && refererKey != null && merged[refererKey].orEmpty().lowercase().contains(host)) {
                     merged.remove(refererKey)
                 }
             }
             merged["Accept"] = "*/*"
         }
-        if (isApiPlayUrl(streamUrl)) {
-            merged.clear()
-            merged["User-Agent"] = EXO_PLAYER_USER_AGENT
-            merged["Accept"] = "*/*"
-            return merged
-        }
-        merged.keys.filter { it.equals("nv-authorizations", ignoreCase = true) }
-            .forEach { merged.remove(it) }
+        // Explicit admin/API headers win, except the gateway package marker.
+        sessionHeaders.forEach(::putHeader)
+        if (isGatewayPage(streamUrl)) putHeader("X-Requested-With", APP_PACKAGE)
+        putHeader("User-Agent", merged["User-Agent"] ?: USER_AGENT)
         return merged
+    }
+
+    private fun isGatewayPage(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains(".php") ||
+            lower.contains(".html") ||
+            lower.contains(".htm") ||
+            lower.contains("/embed/") ||
+            lower.contains("/gateway/") ||
+            lower.contains("/player/") ||
+            lower.contains("/play/")
+    }
+
+    private fun isLikelyIptvLiveUrl(url: String): Boolean {
+        val base = url.split('#').first()
+        return iptvPortPath.containsMatchIn(base) ||
+            iptvPortTriple.containsMatchIn(base) ||
+            iptvHostPath.containsMatchIn(base)
     }
 
     private fun isDocumentPath(path: String): Boolean {
@@ -160,6 +199,11 @@ object PlaybackHttpHeaders {
             path.endsWith(".jsp")
     }
 
+    private fun isBareIp(host: String): Boolean {
+        if (!bareIpv4.matches(host)) return false
+        return host.split('.').all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }
+    }
+
     private fun canonicalName(name: String): String = when (name.lowercase()) {
         "referer" -> "Referer"
         "origin" -> "Origin"
@@ -167,6 +211,7 @@ object PlaybackHttpHeaders {
         "accept" -> "Accept"
         "accept-language" -> "Accept-Language"
         "authorization" -> "Authorization"
+        "nv-authorizations" -> "nv-authorizations"
         "content-type" -> "Content-Type"
         "connection" -> "Connection"
         "x-requested-with" -> "X-Requested-With"

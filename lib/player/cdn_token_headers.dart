@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 /// Azam / Nagra CDN URLs embed a signed `tok_<jwt>` segment. The JWT payload
-/// includes a `url` field that must be sent as [Referer] and [Origin].
+/// includes a `url` field that must be sent as Referer and Origin.
 class CdnTokenHeaders {
   CdnTokenHeaders._();
 

@@ -146,7 +146,7 @@ class _AuroraOrbState extends State<_AuroraOrb> with SingleTickerProviderStateMi
       top: widget.top,
       child: AnimatedBuilder(
         animation: _c,
-        builder: (_, __) {
+        builder: (_, _) {
           final t = _c.value;
           final angle = t * 2 * math.pi;
           return Transform.translate(

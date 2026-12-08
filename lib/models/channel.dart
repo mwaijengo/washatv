@@ -15,6 +15,7 @@ class Channel {
     this.drm = ChannelDrm.none,
     this.drmClearKey,
     this.licenseUrl,
+    this.headers = const {},
   });
 
   final int id;
@@ -33,6 +34,9 @@ class Channel {
   /// Widevine license, already a server relay URL when the API resolved the channel.
   final String? licenseUrl;
 
+  /// Referer / Origin typed in the admin app, delivered with the resolved stream.
+  final Map<String, String> headers;
+
   bool get hasStream => streamAvailable || streamUrl.trim().isNotEmpty;
 
   bool get needsProtectedPlayback =>
@@ -43,6 +47,7 @@ class Channel {
     required ChannelDrm drm,
     String? drmClearKey,
     String? licenseUrl,
+    Map<String, String> headers = const {},
   }) {
     return Channel(
       id: id,
@@ -57,6 +62,7 @@ class Channel {
       drm: drm,
       drmClearKey: drmClearKey,
       licenseUrl: licenseUrl,
+      headers: headers,
     );
   }
 }

@@ -225,7 +225,7 @@ class _CarouselCard extends StatelessWidget {
                   ),
                 );
               },
-              errorBuilder: (_, __, ___) => Container(
+              errorBuilder: (_, _, _) => Container(
                 color: AppTheme.surface,
                 alignment: Alignment.center,
                 child: Icon(Icons.broken_image_outlined, size: 40, color: AppTheme.textMuted),
@@ -261,7 +261,7 @@ class _CarouselCard extends StatelessWidget {
               right: 0,
               child: AnimatedBuilder(
                 animation: progress!,
-                builder: (_, __) => LinearProgressIndicator(
+                builder: (_, _) => LinearProgressIndicator(
                   value: progress!.value,
                   minHeight: 3,
                   backgroundColor: AppTheme.white07,
@@ -448,7 +448,7 @@ class _CarouselIndicators extends StatelessWidget {
                       child: active
                           ? AnimatedBuilder(
                               animation: progress,
-                              builder: (_, __) => ClipRRect(
+                              builder: (_, _) => ClipRRect(
                                 borderRadius: BorderRadius.circular(4),
                                 child: Stack(
                                   fit: StackFit.expand,

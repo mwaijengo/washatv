@@ -1,11 +1,11 @@
 {
-    "name": "washa",
-    "short_name": "washa",
+    "name": "Washa TV",
+    "short_name": "Washa TV",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Watch live TV with Washa TV.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

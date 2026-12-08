@@ -25,4 +25,6 @@
     <string name="zoom_mode_kuza">Kuza</string>
     <string name="zoom_mode_jaza">Jaza</string>
     <string name="zoom_fab_cd">Badili ukubwa wa video</string>
+    <string name="player_chip_quality">Ubora: %1$s</string>
+    <string name="player_chip_quality_default">Ubora: 360p</string>
 </resources>

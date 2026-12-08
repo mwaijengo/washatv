@@ -213,6 +213,7 @@ export async function registerPlaybackProxyRoutes(
     try {
       const res = await fetchUpstream(target, slot.referer, slot.origin, requestRange(req));
       const type = res.headers.get('content-type') ?? '';
+      if (!res.ok) return sendUpstream(reply, res, type || 'application/octet-stream');
       if (target.includes('.m3u8') || type.includes('mpegurl')) {
         const text = await res.text();
         const pending: PlaybackSlot[] = [];
@@ -255,6 +256,7 @@ export async function registerPlaybackProxyRoutes(
     try {
       const res = await fetchUpstream(token.u, token.r ?? '', token.o ?? '', requestRange(req));
       const type = res.headers.get('content-type') ?? '';
+      if (!res.ok) return sendUpstream(reply, res, type || 'application/octet-stream');
       if (token.u.includes('.m3u8') || type.includes('mpegurl')) {
         const text = await res.text();
         const base = publicBaseUrl(req, env);
