@@ -48,21 +48,43 @@ function rewriteContentProtection(xml: string, drm: 'clearkey' | 'widevine' | 'n
   return next;
 }
 
+function parseIsoDurationSeconds(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i.exec(raw.trim());
+  if (!m) return null;
+  const days = Number(m[1] ?? 0);
+  const hours = Number(m[2] ?? 0);
+  const mins = Number(m[3] ?? 0);
+  const secs = Number(m[4] ?? 0);
+  const total = days * 86400 + hours * 3600 + mins * 60 + secs;
+  return Number.isFinite(total) && total > 0 ? total : null;
+}
+
 /**
- * Live manifests that refresh every 2 seconds make ExoPlayer chase the edge:
- * the pitch wavers and playback pauses. Sit 35 seconds behind live
- * and refresh the timeline less often. The CDN still has about a minute of segments.
+ * Give live DASH streams a steady cushion behind the live edge without
+ * exceeding the manifest's timeShiftBufferDepth or starving SegmentTimeline
+ * refreshes (stretching minimumUpdatePeriod too far causes periodic pauses).
  */
 function steadyLiveMpd(xml: string): string {
   if (!/type=["']dynamic["']/i.test(xml)) return xml;
   let out = xml;
+  const depthRaw = /timeShiftBufferDepth=["']([^"']+)["']/i.exec(out)?.[1];
+  const depthSec = parseIsoDurationSeconds(depthRaw);
+  const targetDelay = depthSec
+    ? Math.max(6, Math.min(15, Math.floor(depthSec * 0.45)))
+    : 15;
+  const delayAttr = `suggestedPresentationDelay="PT${targetDelay}S"`;
   if (/suggestedPresentationDelay=/i.test(out)) {
-    out = out.replace(/suggestedPresentationDelay=["'][^"']*["']/i, 'suggestedPresentationDelay="PT35S"');
+    out = out.replace(/suggestedPresentationDelay=["'][^"']*["']/i, delayAttr);
   } else {
-    out = out.replace(/<MPD\b/i, '<MPD suggestedPresentationDelay="PT35S"');
+    out = out.replace(/<MPD\b/i, `<MPD ${delayAttr}`);
   }
-  if (/minimumUpdatePeriod=/i.test(out)) {
-    out = out.replace(/minimumUpdatePeriod=["'][^"']*["']/i, 'minimumUpdatePeriod="PT10S"');
+  const updateMatch = /minimumUpdatePeriod=["']([^"']+)["']/i.exec(out);
+  if (updateMatch) {
+    const updateSec = parseIsoDurationSeconds(updateMatch[1]);
+    if (updateSec !== null && updateSec < 4) {
+      out = out.replace(/minimumUpdatePeriod=["'][^"']*["']/i, 'minimumUpdatePeriod="PT4S"');
+    }
   }
   return out;
 }

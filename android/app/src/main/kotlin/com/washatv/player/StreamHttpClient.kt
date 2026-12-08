@@ -22,9 +22,9 @@ import java.util.concurrent.TimeUnit
 /** OkHttp stack with disk cache so playback stores segments without caching live playlists. */
 @OptIn(UnstableApi::class)
 object StreamHttpClient {
-    private const val CONNECT_TIMEOUT_SEC = 12L
-    private const val READ_TIMEOUT_SEC = 20L
-    private const val WRITE_TIMEOUT_SEC = 15L
+    private const val CONNECT_TIMEOUT_SEC = 8L
+    private const val READ_TIMEOUT_SEC = 12L
+    private const val WRITE_TIMEOUT_SEC = 10L
     private const val MAX_CACHE_SIZE = 150L * 1024L * 1024L // 150MB media cache
 
     private var simpleCache: SimpleCache? = null

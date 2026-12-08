@@ -73,6 +73,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   bool _controls = true;
   bool _playing = false;
+  bool _userPaused = false;
   bool _buffering = true;
   double _position = 0;
   double _duration = 0;
@@ -152,18 +153,19 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (!mounted || _isExiting || _source == null) return;
     if (state == AppLifecycleState.paused) {
       unawaited(_streamController.pause());
-    } else if (state == AppLifecycleState.resumed) {
+    } else if (state == AppLifecycleState.resumed && !_userPaused) {
       unawaited(_streamController.play());
     }
   }
 
   @override
   void didChangeMetrics() {
-    if (!mounted || _isExiting || _source == null) return;
-    // Rotation recreates the video surface; nudge the decoder afterwards.
+    final src = _source;
+    if (!mounted || _isExiting || src == null || _userPaused || _usesNative(src)) return;
+    // Rotation recreates the WebView video surface; nudge the decoder afterwards.
     _surfaceTimer?.cancel();
     _surfaceTimer = Timer(const Duration(milliseconds: 450), () {
-      if (!mounted || _isExiting) return;
+      if (!mounted || _isExiting || _userPaused) return;
       unawaited(_streamController.play());
     });
   }
@@ -251,6 +253,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _rebufferTimer?.cancel();
     _buffering = true;
     _playing = false;
+    _userPaused = false;
     _humanCheck = false;
     _defaultsApplied = false;
     _userPickedQuality = false;
@@ -354,13 +357,19 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   Future<void> _applySmartDefaults() async {
     if (_defaultsApplied) return;
     _defaultsApplied = true;
-    if (!_userPickedQuality) {
-      final initial = _source?.initialQuality ?? PlaybackSource.defaultQuality;
-      _quality = initial;
-      await _streamController.setQuality(initial);
-    }
-    if (!_userPickedLang) {
-      await _streamController.setLanguage('sw');
+    final src = _source;
+    final isNative = src != null && _usesNative(src);
+    // NativeStreamPlayer receives initial quality and language in open();
+    // re-sending them right after tracks arrive causes an unnecessary decoder reset.
+    if (!isNative) {
+      if (!_userPickedQuality) {
+        final initial = src?.initialQuality ?? PlaybackSource.defaultQuality;
+        _quality = initial;
+        await _streamController.setQuality(initial);
+      }
+      if (!_userPickedLang) {
+        await _streamController.setLanguage('sw');
+      }
     }
     if (_fitMode != 'kamili') await _streamController.setFit(_fitMode);
   }
@@ -496,8 +505,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   Future<void> _togglePlay() async {
     if (_playing) {
+      _userPaused = true;
       await _streamController.pause();
     } else {
+      _userPaused = false;
       await _streamController.play();
     }
     _scheduleHide();

@@ -4,9 +4,9 @@ const CHROME_UA =
   'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 const EXO_UA = 'ExoPlayer';
 const EMBED_PACKAGE = 'com.washatv';
-const MEDIA_TIMEOUT_MS = 20_000;
+const MEDIA_TIMEOUT_MS = 12_000;
 /** A live playlist that takes longer than this is stale anyway; fail fast so the player asks again. */
-const PLAYLIST_TIMEOUT_MS = 10_000;
+const PLAYLIST_TIMEOUT_MS = 7_000;
 
 function playlistKind(url: string): 'dash' | 'hls' | null {
   const path = url.split('?')[0]?.split('#')[0]?.toLowerCase() ?? '';

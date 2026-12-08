@@ -20,23 +20,31 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
+import java.util.ArrayList
 
 /**
  * Texture-backed ExoPlayer. Headers go out on OkHttp (WebView cannot set
@@ -61,6 +69,7 @@ class NativeStreamPlayer(
     private var activeTextureId: Long = -1
     private var session = 0
     private var recoveries = 0
+    private var hasPlayedInSession = false
     private var pendingLanguage = "sw"
     private var pendingQuality = "Auto"
     private var lastHeightsKey = ""
@@ -83,9 +92,24 @@ class NativeStreamPlayer(
         }
     }
 
+    private val stallRecovery = object : Runnable {
+        override fun run() {
+            if (released) return
+            val player = exoPlayer ?: return
+            if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) return
+            if (currentFormat == Format.PROGRESSIVE) return
+            if (recoveries >= MAX_RECOVERIES) {
+                Log.w(TAG, "live stall recovery exhausted")
+                emit(mapOf("type" to "error", "message" to "Stream imekwama. Inajaribu tena..."))
+                return
+            }
+            recoverLiveEdge(player, "buffering_stall")
+        }
+    }
+
     fun attach() {
-        // Build the HTTP client and disk cache now so the first channel does not pay for it.
-        Thread { runCatching { StreamHttpClient.okHttpClient; StreamHttpClient.getCache(context) } }.start()
+        // Warm OkHttp dispatcher and connection pool ahead of the first channel tap.
+        Thread { runCatching { StreamHttpClient.okHttpClient } }.start()
         methodChannel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -101,6 +125,7 @@ class NativeStreamPlayer(
     fun detach() {
         released = true
         mainHandler.removeCallbacks(tick)
+        mainHandler.removeCallbacks(stallRecovery)
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
         eventSink = null
@@ -232,7 +257,6 @@ class NativeStreamPlayer(
 
         val entry = textureRegistry.createSurfaceTexture()
         val surfaceTexture = entry.surfaceTexture()
-        surfaceTexture.setDefaultBufferSize(1920, 1080)
         val videoSurface = Surface(surfaceTexture)
         textureEntry = entry
         surface = videoSurface
@@ -241,15 +265,18 @@ class NativeStreamPlayer(
         val selector = DefaultTrackSelector(
             context,
             AdaptiveTrackSelection.Factory(
-                /* minDurationForQualityIncreaseMs = */ 4_000,
+                /* minDurationForQualityIncreaseMs = */ 6_000,
                 /* maxDurationForQualityDecreaseMs = */ 4_000,
-                /* minDurationToRetainAfterDiscardMs = */ 5_000,
+                /* minDurationToRetainAfterDiscardMs = */ 8_000,
                 /* bandwidthFraction = */ 0.75f,
             ),
         )
         selector.parameters = selector.buildUponParameters()
             .setForceHighestSupportedBitrate(false)
             .setTunnelingEnabled(false)
+            .setExceedVideoConstraintsIfNecessary(true)
+            .setExceedRendererCapabilitiesIfNecessary(true)
+            .setAllowVideoNonSeamlessAdaptiveness(false)
             .setMaxVideoSize(Int.MAX_VALUE, DEFAULT_MAX_HEIGHT)
             .setMaxVideoBitrate(DEFAULT_MAX_BITRATE)
             .setPreferredAudioLanguages(*audioAliases(pendingLanguage))
@@ -264,7 +291,7 @@ class NativeStreamPlayer(
                 BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
-            .setBackBuffer(BACK_BUFFER_MS, true)
+            .setBackBuffer(BACK_BUFFER_MS, false)
             .build()
 
         val renderers = object : DefaultRenderersFactory(context) {
@@ -272,10 +299,58 @@ class NativeStreamPlayer(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
-            ): AudioSink? {
-                val base = super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
-                    ?: return null
-                return DiscontinuityTolerantAudioSink(base)
+            ): AudioSink {
+                val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(AUDIO_MIN_BUFFER_US)
+                    .setMaxPcmBufferDurationUs(AUDIO_MAX_BUFFER_US)
+                    .setPcmBufferMultiplicationFactor(4)
+                    .build()
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(false)
+                    .setAudioTrackBufferSizeProvider(bufferSizeProvider)
+                    .build()
+            }
+
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: Handler,
+                eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: ArrayList<Renderer>,
+            ) {
+                out.add(
+                    object : MediaCodecVideoRenderer(
+                        context,
+                        mediaCodecSelector,
+                        allowedVideoJoiningTimeMs,
+                        enableDecoderFallback,
+                        eventHandler,
+                        eventListener,
+                        MAX_DROPPED_VIDEO_FRAMES_TO_NOTIFY,
+                    ) {
+                        override fun shouldDropBuffersToKeyframe(
+                            earlyUs: Long,
+                            elapsedRealtimeUs: Long,
+                            isLastBuffer: Boolean,
+                        ): Boolean {
+                            if (earlyUs > -KEYFRAME_DROP_THRESHOLD_US) return false
+                            return super.shouldDropBuffersToKeyframe(earlyUs, elapsedRealtimeUs, isLastBuffer)
+                        }
+
+                        override fun shouldDropOutputBuffer(
+                            earlyUs: Long,
+                            elapsedRealtimeUs: Long,
+                            isLastBuffer: Boolean,
+                        ): Boolean {
+                            if (earlyUs > -LATE_FRAME_GRACE_US) return false
+                            return super.shouldDropOutputBuffer(earlyUs, elapsedRealtimeUs, isLastBuffer)
+                        }
+                    },
+                )
             }
         }.apply {
             setEnableDecoderFallback(true)
@@ -302,6 +377,7 @@ class NativeStreamPlayer(
         player.playWhenReady = true
         exoPlayer = player
         recoveries = 0
+        hasPlayedInSession = false
         lastHeightsKey = ""
 
         if (mine != session) {
@@ -332,9 +408,9 @@ class NativeStreamPlayer(
                 builder.setMimeType("application/x-mpegurl")
                 builder.setLiveConfiguration(
                     MediaItem.LiveConfiguration.Builder()
-                        .setTargetOffsetMs(12_000)
-                        .setMinOffsetMs(4_000)
-                        .setMaxOffsetMs(35_000)
+                        .setTargetOffsetMs(HLS_LIVE_TARGET_OFFSET_MS)
+                        .setMinOffsetMs(HLS_LIVE_MIN_OFFSET_MS)
+                        .setMaxOffsetMs(HLS_LIVE_MAX_OFFSET_MS)
                         .setMinPlaybackSpeed(1f)
                         .setMaxPlaybackSpeed(1f)
                         .build(),
@@ -344,9 +420,9 @@ class NativeStreamPlayer(
                 builder.setMimeType("application/dash+xml")
                 builder.setLiveConfiguration(
                     MediaItem.LiveConfiguration.Builder()
-                        .setTargetOffsetMs(20_000)
-                        .setMinOffsetMs(10_000)
-                        .setMaxOffsetMs(45_000)
+                        .setTargetOffsetMs(DASH_LIVE_TARGET_OFFSET_MS)
+                        .setMinOffsetMs(DASH_LIVE_MIN_OFFSET_MS)
+                        .setMaxOffsetMs(DASH_LIVE_MAX_OFFSET_MS)
                         .setMinPlaybackSpeed(1f)
                         .setMaxPlaybackSpeed(1f)
                         .build(),
@@ -453,7 +529,12 @@ class NativeStreamPlayer(
     }
 
     private fun loadSource(player: ExoPlayer, headers: Map<String, String>, format: Format) {
-        val dataSource = StreamHttpClient.cachedDataSourceFactory(context, headers)
+        // Live HLS/DASH streams bypass disk SimpleCache to avoid flash I/O stalls on one-shot segments.
+        val dataSource = if (format == Format.PROGRESSIVE) {
+            StreamHttpClient.cachedDataSourceFactory(context, headers)
+        } else {
+            StreamHttpClient.dataSourceFactory(headers)
+        }
         val mediaItem = buildMediaItem(
             currentUrl,
             format,
@@ -464,11 +545,19 @@ class NativeStreamPlayer(
         )
         val factory = when (format) {
             Format.DASH -> DashMediaSource.Factory(dataSource)
-                .setFallbackTargetLiveOffsetMs(20_000)
-                .setLoadErrorHandlingPolicy(retryPolicy())
+                .setFallbackTargetLiveOffsetMs(DASH_LIVE_TARGET_OFFSET_MS)
+                .setLoadErrorHandlingPolicy(liveRetryPolicy())
             Format.HLS -> HlsMediaSource.Factory(dataSource)
-                .setAllowChunklessPreparation(false)
-                .setLoadErrorHandlingPolicy(hlsRetryPolicy())
+                .setAllowChunklessPreparation(true)
+                .setPlaylistTrackerFactory { trackerDataSourceFactory, policy, parserFactory ->
+                    DefaultHlsPlaylistTracker(
+                        trackerDataSourceFactory,
+                        policy,
+                        parserFactory,
+                        PLAYLIST_STUCK_TARGET_DURATION_COEFFICIENT,
+                    )
+                }
+                .setLoadErrorHandlingPolicy(liveRetryPolicy())
             Format.PROGRESSIVE -> ProgressiveMediaSource.Factory(dataSource)
                 .setLoadErrorHandlingPolicy(retryPolicy())
         }
@@ -495,8 +584,17 @@ class NativeStreamPlayer(
 
     private fun applyQuality(quality: String) {
         val selector = trackSelector ?: return
-        val builder = selector.parameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        val currentParams = selector.parameters
+        val builder = currentParams.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
         if (quality.equals("Auto", ignoreCase = true)) {
+            val hasVideoOverride = currentParams.overrides.values.any { it.type == C.TRACK_TYPE_VIDEO }
+            if (!hasVideoOverride &&
+                currentParams.maxVideoHeight == AUTO_MAX_HEIGHT &&
+                currentParams.maxVideoBitrate == AUTO_MAX_BITRATE &&
+                !currentParams.forceHighestSupportedBitrate
+            ) {
+                return
+            }
             builder
                 .setMinVideoSize(0, 0)
                 .setMaxVideoSize(Int.MAX_VALUE, AUTO_MAX_HEIGHT)
@@ -529,6 +627,14 @@ class NativeStreamPlayer(
             }
         }
         if (bestGroup != null && bestIndex >= 0) {
+            // Skip re-applying when the chosen track is already active to avoid flushing the decoder.
+            val existingOverride = currentParams.overrides[bestGroup.mediaTrackGroup]
+            if (bestGroup.isTrackSelected(bestIndex) &&
+                existingOverride != null &&
+                existingOverride.trackIndices == listOf(bestIndex)
+            ) {
+                return
+            }
             builder
                 .setMinVideoSize(0, 0)
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
@@ -537,23 +643,25 @@ class NativeStreamPlayer(
                 .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIndex))
         } else {
             val bitrate = when {
-                targetHeight <= 240 -> 500_000
-                targetHeight <= 360 -> 1_100_000
-                targetHeight <= 480 -> 2_000_000
+                targetHeight <= 240 -> 600_000
+                targetHeight <= 360 -> 1_200_000
+                targetHeight <= 480 -> 2_200_000
                 targetHeight <= 720 -> 4_500_000
                 else -> Int.MAX_VALUE
             }
             builder
-                .setMinVideoSize(0, (targetHeight - 60).coerceAtLeast(0))
+                .setMinVideoSize(0, 0)
                 .setMaxVideoSize(Int.MAX_VALUE, targetHeight + 60)
                 .setMaxVideoBitrate(bitrate)
-                .setForceHighestSupportedBitrate(true)
+                .setForceHighestSupportedBitrate(false)
         }
         selector.parameters = builder.build()
     }
 
     private fun applyLanguage(language: String) {
         val selector = trackSelector ?: return
+        val desired = audioAliases(language).toList()
+        if (selector.parameters.preferredAudioLanguages == desired) return
         selector.parameters = selector.parameters.buildUpon()
             .setPreferredAudioLanguages(*audioAliases(language))
             .build()
@@ -569,22 +677,68 @@ class NativeStreamPlayer(
 
     private fun retryPolicy(): LoadErrorHandlingPolicy = DefaultLoadErrorHandlingPolicy(6)
 
-    private fun hlsRetryPolicy(): LoadErrorHandlingPolicy {
-        return object : DefaultLoadErrorHandlingPolicy(3) {
+    private fun liveRetryPolicy(): LoadErrorHandlingPolicy {
+        return object : DefaultLoadErrorHandlingPolicy(6) {
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 val code = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-                if (code == 404 || code == 410 || loadErrorInfo.errorCount >= 3) return C.TIME_UNSET
-                return super.getRetryDelayMsFor(loadErrorInfo)
+                // Before first frame, fail fast on 401/403/404/410 so header or direct fallback triggers quickly.
+                if (!hasPlayedInSession && (code == 401 || code == 403 || code == 404 || code == 410)) {
+                    return C.TIME_UNSET
+                }
+                if (loadErrorInfo.errorCount >= 6) return C.TIME_UNSET
+                return (250L * loadErrorInfo.errorCount).coerceAtMost(2_000L)
             }
         }
     }
 
+    private fun recoverLiveEdge(player: ExoPlayer, reason: String) {
+        recoveries++
+        mainHandler.removeCallbacks(stallRecovery)
+        Log.w(TAG, "recover live playback #$recoveries reason=$reason")
+        player.seekToDefaultPosition()
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    override fun onRenderedFirstFrame() {
+        hasPlayedInSession = true
+        recoveries = 0
+        mainHandler.removeCallbacks(stallRecovery)
+        emitState(force = true)
+    }
+
     override fun onPlaybackStateChanged(playbackState: Int) {
+        val player = exoPlayer
+        if (playbackState == Player.STATE_BUFFERING &&
+            player != null &&
+            player.playWhenReady &&
+            hasPlayedInSession &&
+            currentFormat != Format.PROGRESSIVE
+        ) {
+            mainHandler.removeCallbacks(stallRecovery)
+            mainHandler.postDelayed(stallRecovery, STALL_RECOVERY_DELAY_MS)
+        } else {
+            mainHandler.removeCallbacks(stallRecovery)
+        }
+        if (playbackState == Player.STATE_ENDED &&
+            player != null &&
+            player.playWhenReady &&
+            hasPlayedInSession &&
+            currentFormat != Format.PROGRESSIVE &&
+            recoveries < MAX_RECOVERIES
+        ) {
+            recoverLiveEdge(player, "unexpected_ended")
+            return
+        }
         emitState(force = true)
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying) recoveries = 0
+        if (isPlaying) {
+            hasPlayedInSession = true
+            recoveries = 0
+            mainHandler.removeCallbacks(stallRecovery)
+        }
         emitState(force = true)
     }
 
@@ -606,7 +760,13 @@ class NativeStreamPlayer(
         val key = heights.sorted().joinToString(",")
         if (key != lastHeightsKey) {
             lastHeightsKey = key
-            applyQuality(pendingQuality)
+            // Only apply quality override if the already-selected track does not match pendingQuality.
+            val targetHeight = pendingQuality.filter { it.isDigit() }.toIntOrNull()
+            val alreadyMatches = pendingQuality.equals("Auto", ignoreCase = true) ||
+                (targetHeight != null && selectedHeight > 0 && kotlin.math.abs(selectedHeight - targetHeight) <= 40)
+            if (!alreadyMatches) {
+                applyQuality(pendingQuality)
+            }
         }
         val activeQuality = when {
             pendingQuality.equals("Auto", ignoreCase = true) -> "Auto"
@@ -638,18 +798,29 @@ class NativeStreamPlayer(
 
     override fun onPlayerError(error: PlaybackException) {
         val player = exoPlayer
+        val code = httpStatus(error)
+        val livePlaylistException = generateSequence(error as Throwable) { it.cause }.any {
+            it.javaClass.simpleName == "PlaylistResetException" ||
+                it.javaClass.simpleName == "PlaylistStuckException"
+        }
+        val transientMidStream = hasPlayedInSession &&
+            currentFormat != Format.PROGRESSIVE &&
+            (
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+                    code == 404 ||
+                    code == 410 ||
+                    (code != null && code >= 500)
+                )
         val recoverable = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
-            generateSequence(error as Throwable) { it.cause }
-                .any { it.javaClass.simpleName == "PlaylistResetException" }
-        if (player != null && recoverable) {
-            recoveries++
-            Log.w(TAG, "recover live playback #${recoveries}")
-            player.seekToDefaultPosition()
-            player.prepare()
-            player.playWhenReady = true
+            livePlaylistException ||
+            transientMidStream
+        if (player != null && recoverable && recoveries < MAX_RECOVERIES) {
+            recoverLiveEdge(player, "error_${code ?: error.errorCode}")
             return
         }
-        val code = httpStatus(error)
         // Relayed play links carry their own upstream headers; page headers would break them.
         val relayed = PlaybackHttpHeaders.isApiPlayUrl(currentUrl)
         if (player != null && !relayed && (code == 403 || code == 404)) {
@@ -736,6 +907,8 @@ class NativeStreamPlayer(
 
     private fun releasePlayer() {
         mainHandler.removeCallbacks(tick)
+        mainHandler.removeCallbacks(stallRecovery)
+        hasPlayedInSession = false
         exoPlayer?.removeListener(this)
         exoPlayer?.clearVideoSurface()
         exoPlayer?.release()
@@ -752,13 +925,27 @@ class NativeStreamPlayer(
         private const val TAG = "WashaPlayer"
         private const val METHOD = "washatv/native_player"
         private const val EVENTS = "washatv/native_player_events"
-        private const val MIN_BUFFER_MS = 30_000
-        private const val MAX_BUFFER_MS = 75_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 1_000
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
-        private const val BACK_BUFFER_MS = 15_000
+        private const val MIN_BUFFER_MS = 15_000
+        private const val MAX_BUFFER_MS = 45_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 500
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
+        private const val BACK_BUFFER_MS = 0
+        private const val AUDIO_MIN_BUFFER_US = 1_000_000
+        private const val AUDIO_MAX_BUFFER_US = 2_000_000
+        private const val HLS_LIVE_TARGET_OFFSET_MS = 8_000L
+        private const val HLS_LIVE_MIN_OFFSET_MS = 3_000L
+        private const val HLS_LIVE_MAX_OFFSET_MS = 25_000L
+        private const val DASH_LIVE_TARGET_OFFSET_MS = 12_000L
+        private const val DASH_LIVE_MIN_OFFSET_MS = 4_000L
+        private const val DASH_LIVE_MAX_OFFSET_MS = 30_000L
+        private const val PLAYLIST_STUCK_TARGET_DURATION_COEFFICIENT = 10.0
+        private const val MAX_DROPPED_VIDEO_FRAMES_TO_NOTIFY = 50
+        private const val LATE_FRAME_GRACE_US = 150_000L
+        private const val KEYFRAME_DROP_THRESHOLD_US = 2_500_000L
+        private const val STALL_RECOVERY_DELAY_MS = 7_000L
+        private const val MAX_RECOVERIES = 5
         private const val DEFAULT_MAX_HEIGHT = 360
-        private const val DEFAULT_MAX_BITRATE = 1_100_000
+        private const val DEFAULT_MAX_BITRATE = 1_200_000
         private const val AUTO_MAX_HEIGHT = 1080
         private const val AUTO_MAX_BITRATE = 8_000_000
     }

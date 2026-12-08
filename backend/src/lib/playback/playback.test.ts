@@ -62,8 +62,15 @@ const live = rewriteMpd(
   '<MPD type="dynamic" minimumUpdatePeriod="PT2S"><Period></Period></MPD>',
   { baseUrl: 'https://cdn.test/dash/', relay: (url) => url, drm: 'none', maxHeight: 10_000 },
 );
-assert.match(live, /suggestedPresentationDelay="PT35S"/);
-assert.match(live, /minimumUpdatePeriod="PT10S"/);
+assert.match(live, /suggestedPresentationDelay="PT15S"/);
+assert.match(live, /minimumUpdatePeriod="PT4S"/);
+
+const shortWindowLive = rewriteMpd(
+  '<MPD type="dynamic" timeShiftBufferDepth="PT20S" minimumUpdatePeriod="PT6S"><Period></Period></MPD>',
+  { baseUrl: 'https://cdn.test/dash/', relay: (url) => url, drm: 'none', maxHeight: 10_000 },
+);
+assert.match(shortWindowLive, /suggestedPresentationDelay="PT9S"/);
+assert.match(shortWindowLive, /minimumUpdatePeriod="PT6S"/);
 
 const hls = rewriteHls(
   '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://cdn.test/a.m3u8\n',
