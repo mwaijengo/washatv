@@ -11,10 +11,10 @@ import 'admin_currency.dart';
 import 'admin_models.dart';
 import 'admin_ui.dart';
 
-/// Complete Admin Offers management page:
-/// - Create free watching channels offers or price discount offers
-/// - Set offer title, plan & price, offer expiry date/time, max claims, offer period (hours/days/weeks)
-/// - Publish / Unpublish, Edit, View Claims, Delete
+/// Modern Admin Offers workspace:
+/// - Create free-watching or discounted-price offers with live user popup preview
+/// - Configure title, type, plan & price, expiry date/time, max claims, and period (hours/days/weeks)
+/// - Publish / Unpublish, Edit, Inspect Claims, and Delete
 class AdminOffersPage extends StatefulWidget {
   const AdminOffersPage({
     super.key,
@@ -38,12 +38,19 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
   bool _loading = true;
   String? _error;
   String _filter = 'all'; // all | live | draft | ended
+  final _searchCtrl = TextEditingController();
   final Set<String> _busyIds = {};
 
   @override
   void initState() {
     super.initState();
     unawaited(_loadOffers());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _loadOffers({bool silent = false}) async {
@@ -83,11 +90,11 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
         _loading = false;
         _error = null;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Imeshindikana kupakia ofa. Vuta chini ujaribu tena.';
+        _error = 'Imeshindikana kupakia ofa. Jaribu tena.';
       });
     }
   }
@@ -111,14 +118,16 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
         return;
       }
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        final msg = _extractError(res.body) ?? 'Imeshindikana kubadili hali ya ofa.';
-        widget.onToast(msg, isError: true);
+        widget.onToast(
+          _extractError(res.body) ?? 'Imeshindikana kubadili hali ya ofa.',
+          isError: true,
+        );
         return;
       }
       widget.onToast(
         next
-            ? 'Ofa imechapishwa! Watumiaji wataiona wakifungua app.'
-            : 'Ofa imefichwa (Rasimu).',
+            ? 'Ofa ipo hewani sasa! Watumiaji wataiona wakifungua app.'
+            : 'Ofa imerudishwa kwenye rasimu.',
       );
       await _loadOffers(silent: true);
     } catch (_) {
@@ -134,7 +143,7 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('Futa Ofa?'),
         content: Text(
-          'Una uhakika unataka kufuta ofa "${offer.title}"? Hatua hii haiwezi kurudishwa.',
+          'Una uhakika unataka kufuta "${offer.title}"? Hatua hii haiwezi kurudishwa.',
           style: const TextStyle(color: AdminColors.textSecondary, height: 1.45),
         ),
         actions: [
@@ -145,7 +154,7 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: AdminColors.accentDanger),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Futa'),
+            child: const Text('Futa Ofa'),
           ),
         ],
       ),
@@ -186,7 +195,7 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
     final saved = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => _OfferEditorDialog(
+      builder: (ctx) => _ModernOfferComposerDialog(
         auth: widget.auth,
         pricing: widget.pricing,
         editing: editing,
@@ -207,18 +216,29 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
   }
 
   List<AdminOffer> get _filteredOffers {
-    return switch (_filter) {
-      'live' => _offers.where((o) => o.isLive).toList(),
-      'draft' => _offers.where((o) => !o.published).toList(),
-      'ended' => _offers.where((o) => o.published && (o.isExpired || o.isExhausted)).toList(),
-      _ => _offers,
-    };
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return _offers.where((o) {
+      final matchesFilter = switch (_filter) {
+        'live' => o.isLive,
+        'draft' => !o.published,
+        'ended' => o.published && (o.isExpired || o.isExhausted),
+        _ => true,
+      };
+      if (!matchesFilter) return false;
+      if (q.isEmpty) return true;
+      return o.title.toLowerCase().contains(q) ||
+          o.description.toLowerCase().contains(q) ||
+          o.periodLabel.toLowerCase().contains(q);
+    }).toList();
   }
 
   @override
   Widget build(BuildContext context) {
     final total = _offers.length;
     final liveCount = _offers.where((o) => o.isLive).length;
+    final draftCount = _offers.where((o) => !o.published).length;
+    final endedCount =
+        _offers.where((o) => o.published && (o.isExpired || o.isExhausted)).length;
     final totalClaims = _offers.fold<int>(0, (sum, o) => sum + o.claimedCount);
     final openSlots = _offers
         .where((o) => o.isLive && o.maxClaims > 0)
@@ -227,52 +247,127 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // ── Header banner ────────────────────────────────────────────────────
+        // ── Modern Hero Banner ───────────────────────────────────────────────
         Container(
           padding: const EdgeInsets.all(18),
-          decoration: adminCardDecoration(
-            radius: 22,
-            glow: const Color(0xFFF59E0B),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color(0xFF1A1F35),
+                Color(0xFF131929),
+                Color(0xFF0E1422),
+              ],
+            ),
+            border: Border.all(color: const Color(0x226366F1)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x38000000),
+                blurRadius: 28,
+                offset: Offset(0, 12),
+              ),
+            ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    width: 46,
-                    height: 46,
+                    width: 44,
+                    height: 44,
                     decoration: BoxDecoration(
                       gradient: const LinearGradient(
-                        colors: [Color(0xFFF59E0B), Color(0xFFEA580C)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [Color(0xFF6366F1), Color(0xFFA855F7)],
                       ),
                       borderRadius: BorderRadius.circular(14),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x4D6366F1),
+                          blurRadius: 16,
+                          offset: Offset(0, 4),
+                        ),
+                      ],
                     ),
                     child: const Icon(
-                      Icons.local_offer_rounded,
+                      Icons.auto_awesome_rounded,
                       color: Colors.white,
-                      size: 25,
+                      size: 22,
                     ),
                   ),
-                  const SizedBox(width: 13),
-                  const Expanded(
+                  const SizedBox(width: 12),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Ofa za Watumiaji',
-                          style: TextStyle(
-                            fontSize: 19,
-                            fontWeight: FontWeight.w800,
-                            color: AdminColors.textPrimary,
-                          ),
+                        Row(
+                          children: [
+                            const Flexible(
+                              child: Text(
+                                'Ofa & Matangazo',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -0.3,
+                                  color: AdminColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            if (liveCount > 0) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AdminColors.accentSuccess.withValues(
+                                    alpha: 0.16,
+                                  ),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: AdminColors.accentSuccess.withValues(
+                                      alpha: 0.45,
+                                    ),
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: const BoxDecoration(
+                                        color: AdminColors.accentSuccess,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '$liveCount Live',
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800,
+                                        color: AdminColors.accentSuccess,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                        SizedBox(height: 3),
-                        Text(
-                          'Unda ofa za kutazama bure au punguzo la bei · Huonekana kama Popup kwenye app',
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Tengeneza ofa za bure au punguzo la bei zinazotokea kama popup kwa watumiaji.',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 12,
                             color: AdminColors.textSecondary,
                             height: 1.35,
                           ),
@@ -280,133 +375,149 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    onPressed: _loading ? null : () => _loadOffers(),
+                    tooltip: 'Onyesha upya',
+                    style: IconButton.styleFrom(
+                      backgroundColor: const Color(0x14FFFFFF),
+                      foregroundColor: AdminColors.textPrimary,
+                    ),
+                    icon: _loading
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded, size: 19),
+                  ),
                 ],
               ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _loading ? null : () => _loadOffers(),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AdminColors.textPrimary,
-                      side: const BorderSide(color: Color(0x26FFFFFF)),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                    ),
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Onyesha Upya'),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () => _openEditor(),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFF59E0B),
-                      foregroundColor: const Color(0xFF0A0E17),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 13,
-                      ),
-                    ),
-                    icon: const Icon(Icons.add_rounded, size: 20),
-                    label: const Text(
-                      'Unda Ofa Mpya',
-                      style: TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 16),
+
+              // Primary Gradient CTA + quick create shortcuts
+              LayoutBuilder(
+                builder: (context, c) {
+                  final wide = c.maxWidth >= 520;
+                  final cta = _GradientCtaButton(
+                    icon: Icons.add_rounded,
+                    label: 'Unda Ofa Mpya',
+                    onTap: () => _openEditor(),
+                  );
+                  if (wide) {
+                    return Row(
+                      children: [
+                        cta,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _modernSearchField(),
+                        ),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      cta,
+                      const SizedBox(height: 10),
+                      _modernSearchField(),
+                    ],
+                  );
+                },
               ),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
 
-        // ── KPI cards ────────────────────────────────────────────────────────
+        // ── Modern Metric Strip ──────────────────────────────────────────────
         LayoutBuilder(
           builder: (context, c) {
-            final cols = c.maxWidth >= 900 ? 4 : 2;
-            final kpis = [
+            final cols = c.maxWidth >= 880 ? 4 : 2;
+            final metrics = [
               (
                 'Jumla ya Ofa',
                 '$total',
-                Icons.campaign_rounded,
-                AdminColors.accentPrimary,
+                Icons.layers_rounded,
+                const Color(0xFF818CF8),
               ),
               (
-                'Ofa Zilizo Hewani',
+                'Zipo Hewani',
                 '$liveCount',
                 Icons.bolt_rounded,
                 AdminColors.accentSuccess,
               ),
               (
-                'Waliopokea Ofa',
+                'Waliopokea',
                 '$totalClaims',
                 Icons.people_alt_rounded,
                 AdminColors.accentWarning,
               ),
               (
-                'Nafasi Zilizobaki',
+                'Nafasi Zimebaki',
                 '$openSlots',
                 Icons.confirmation_number_rounded,
-                const Color(0xFF06B6D4),
+                const Color(0xFF38BDF8),
               ),
             ];
             return GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              itemCount: kpis.length,
+              itemCount: metrics.length,
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: cols,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                mainAxisExtent: 92,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
+                mainAxisExtent: 86,
               ),
               itemBuilder: (context, i) {
-                final k = kpis[i];
+                final m = metrics[i];
                 return Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: adminCardDecoration(radius: 16, glow: k.$4),
-                  child: Row(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  decoration: BoxDecoration(
+                    color: AdminColors.bgSecondary,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: m.$4.withValues(alpha: 0.2),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: k.$4.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(k.$3, color: k.$4, size: 22),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              k.$2,
-                              style: const TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w900,
-                                color: AdminColors.textPrimary,
-                              ),
-                            ),
-                            Text(
-                              k.$1,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              m.$1,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 11.5,
-                                color: AdminColors.textSecondary,
                                 fontWeight: FontWeight.w600,
+                                color: AdminColors.textSecondary,
                               ),
                             ),
-                          ],
+                          ),
+                          Container(
+                            width: 26,
+                            height: 26,
+                            decoration: BoxDecoration(
+                              color: m.$4.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Icon(m.$3, color: m.$4, size: 15),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        m.$2,
+                        style: const TextStyle(
+                          fontSize: 23,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.5,
+                          color: AdminColors.textPrimary,
+                          fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
                     ],
@@ -416,38 +527,38 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
             );
           },
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
 
-        // ── Filter bar ───────────────────────────────────────────────────────
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            _filterPill('all', 'Zote ($total)'),
-            _filterPill('live', 'Zilizochapishwa ($liveCount)'),
-            _filterPill(
-              'draft',
-              'Rasimu (${_offers.where((o) => !o.published).length})',
-            ),
-            _filterPill(
-              'ended',
-              'Zimeisha (${_offers.where((o) => o.published && (o.isExpired || o.isExhausted)).length})',
-            ),
-          ],
+        // ── Sleek Segmented Filter Bar ───────────────────────────────────────
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: AdminColors.bgSecondary,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0x14FFFFFF)),
+          ),
+          child: Row(
+            children: [
+              _segmentTab('all', 'Zote', total),
+              _segmentTab('live', 'Hewani', liveCount),
+              _segmentTab('draft', 'Rasimu', draftCount),
+              _segmentTab('ended', 'Zimeisha', endedCount),
+            ],
+          ),
         ),
         const SizedBox(height: 16),
 
-        // ── Body ─────────────────────────────────────────────────────────────
-        if (_loading)
+        // ── Main List / Empty / Loading ──────────────────────────────────────
+        if (_loading && _offers.isEmpty)
           const Padding(
-            padding: EdgeInsets.symmetric(vertical: 60),
+            padding: EdgeInsets.symmetric(vertical: 64),
             child: Center(child: CircularProgressIndicator()),
           )
         else if (_error != null)
           Container(
             padding: const EdgeInsets.all(24),
             decoration: adminCardDecoration(
-              radius: 18,
+              radius: 20,
               glow: AdminColors.accentDanger,
             ),
             child: Column(
@@ -473,50 +584,54 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
           )
         else if (_filteredOffers.isEmpty)
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 44),
-            decoration: adminCardDecoration(radius: 20),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 42),
+            decoration: BoxDecoration(
+              color: AdminColors.bgSecondary,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: const Color(0x14FFFFFF)),
+            ),
             child: Column(
               children: [
                 Container(
-                  width: 64,
-                  height: 64,
+                  width: 60,
+                  height: 60,
                   decoration: BoxDecoration(
-                    color: const Color(0x1AF59E0B),
+                    gradient: const LinearGradient(
+                      colors: [Color(0x266366F1), Color(0x26A855F7)],
+                    ),
                     borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: const Color(0x336366F1)),
                   ),
                   child: const Icon(
                     Icons.card_giftcard_rounded,
-                    color: Color(0xFFF59E0B),
-                    size: 34,
+                    color: Color(0xFFA78BFA),
+                    size: 30,
                   ),
                 ),
                 const SizedBox(height: 14),
                 const Text(
-                  'Hakuna ofa hapa bado',
+                  'Hakuna ofa bado',
                   style: TextStyle(
-                    fontSize: 17,
+                    fontSize: 16.5,
                     fontWeight: FontWeight.w800,
                     color: AdminColors.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'Bonyeza "Unda Ofa Mpya" ili kuwapa watumiaji ofa ya kutazama bure au punguzo la bei.',
+                  'Unda ofa ya kutazama bure au punguzo la bei ili kuvutia watazamaji zaidi.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 12.5,
                     color: AdminColors.textSecondary,
+                    height: 1.4,
                   ),
                 ),
                 const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: () => _openEditor(),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFF59E0B),
-                    foregroundColor: const Color(0xFF0A0E17),
-                  ),
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('Unda Ofa ya Kwanza'),
+                _GradientCtaButton(
+                  icon: Icons.add_rounded,
+                  label: 'Unda Ofa ya Kwanza',
+                  onTap: () => _openEditor(),
                 ),
               ],
             ),
@@ -524,12 +639,12 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
         else
           LayoutBuilder(
             builder: (context, c) {
-              final cols = c.maxWidth >= 1020 ? 2 : 1;
+              final cols = c.maxWidth >= 980 ? 2 : 1;
               if (cols == 1) {
                 return Column(
                   children: [
                     for (final o in _filteredOffers) ...[
-                      _offerCard(o),
+                      _modernOfferCard(o),
                       const SizedBox(height: 12),
                     ],
                   ],
@@ -538,20 +653,19 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
               final rows = <Widget>[];
               for (var i = 0; i < _filteredOffers.length; i += 2) {
                 final left = _filteredOffers[i];
-                final right = i + 1 < _filteredOffers.length
-                    ? _filteredOffers[i + 1]
-                    : null;
+                final right =
+                    i + 1 < _filteredOffers.length ? _filteredOffers[i + 1] : null;
                 rows.add(
                   Padding(
                     padding: const EdgeInsets.only(bottom: 14),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(child: _offerCard(left)),
+                        Expanded(child: _modernOfferCard(left)),
                         const SizedBox(width: 14),
                         Expanded(
                           child: right != null
-                              ? _offerCard(right)
+                              ? _modernOfferCard(right)
                               : const SizedBox.shrink(),
                         ),
                       ],
@@ -566,221 +680,399 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
     );
   }
 
-  Widget _filterPill(String key, String label) {
-    final active = _filter == key;
-    return GestureDetector(
-      onTap: () => setState(() => _filter = key),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: active ? AdminColors.accentPrimary : AdminColors.bgTertiary,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: active ? AdminColors.accentPrimary : const Color(0x1AFFFFFF),
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
+  Widget _modernSearchField() {
+    return Container(
+      height: 44,
+      decoration: BoxDecoration(
+        color: const Color(0x990A0E17),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0x1AFFFFFF)),
+      ),
+      child: TextField(
+        controller: _searchCtrl,
+        onChanged: (_) => setState(() {}),
+        style: const TextStyle(fontSize: 13, color: AdminColors.textPrimary),
+        decoration: InputDecoration(
+          hintText: 'Tafuta ofa...',
+          hintStyle: const TextStyle(
             fontSize: 12.5,
-            fontWeight: FontWeight.w700,
-            color: active ? Colors.white : AdminColors.textSecondary,
+            color: AdminColors.textSecondary,
+          ),
+          prefixIcon: const Icon(
+            Icons.search_rounded,
+            size: 18,
+            color: AdminColors.textSecondary,
+          ),
+          suffixIcon: _searchCtrl.text.isNotEmpty
+              ? IconButton(
+                  onPressed: () {
+                    _searchCtrl.clear();
+                    setState(() {});
+                  },
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                )
+              : null,
+          border: InputBorder.none,
+          contentPadding: const EdgeInsets.symmetric(vertical: 11),
+        ),
+      ),
+    );
+  }
+
+  Widget _segmentTab(String key, String label, int count) {
+    final active = _filter == key;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => _filter = key),
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 170),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+          decoration: BoxDecoration(
+            color: active ? AdminColors.accentPrimary : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            count > 0 ? '$label ($count)' : label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+              color: active ? Colors.white : AdminColors.textSecondary,
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _offerCard(AdminOffer offer) {
+  Widget _modernOfferCard(AdminOffer offer) {
     final busy = _busyIds.contains(offer.id);
     final accent = offer.isFree
         ? AdminColors.accentSuccess
         : AdminColors.accentWarning;
-    final statusBadge = !offer.published
-        ? ('RASIMU', AdminColors.textSecondary)
+    final statusInfo = !offer.published
+        ? ('Rasimu', AdminColors.textSecondary, false)
         : offer.isExpired
-            ? ('IMEISHA MUDA', AdminColors.accentDanger)
+            ? ('Imeisha Muda', AdminColors.accentDanger, false)
             : offer.isExhausted
-                ? ('NAFASI ZIMEJAA', AdminColors.accentDanger)
-                : ('HEWANI · LIVE', AdminColors.accentSuccess);
+                ? ('Zimejaa', AdminColors.accentDanger, false)
+                : ('Hewani', AdminColors.accentSuccess, true);
 
     final progress = offer.maxClaims > 0
         ? (offer.claimedCount / offer.maxClaims).clamp(0.0, 1.0)
         : 0.0;
 
     return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: adminCardDecoration(
-        radius: 20,
-        glow: offer.isLive ? accent : null,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: AdminColors.bgSecondary,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: offer.isLive
+              ? accent.withValues(alpha: 0.35)
+              : const Color(0x14FFFFFF),
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x30000000),
+            blurRadius: 20,
+            offset: Offset(0, 8),
+          ),
+        ],
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    _badge(
-                      offer.isFree ? 'TAZAMA BURE' : 'PUNGUZO LA BEI',
-                      accent,
-                      icon: offer.isFree
-                          ? Icons.card_giftcard_rounded
-                          : Icons.discount_rounded,
-                    ),
-                    _badge(statusBadge.$1, statusBadge.$2),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (busy)
-                const SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              else
-                Switch.adaptive(
-                  value: offer.published,
-                  activeThumbColor: AdminColors.accentSuccess,
-                  onChanged: (_) => _togglePublish(offer),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            offer.title,
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-              color: AdminColors.textPrimary,
-            ),
-          ),
-          if (offer.description.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              offer.description,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 12.5,
-                color: AdminColors.textSecondary,
-                height: 1.35,
-              ),
-            ),
-          ],
-          const SizedBox(height: 14),
-
-          // ── Price + Period summary row ───────────────────────────────────
+          // Top subtle gradient bar
           Container(
-            padding: const EdgeInsets.all(12),
+            height: 3.5,
             decoration: BoxDecoration(
-              color: AdminColors.bgSecondary,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0x14FFFFFF)),
+              gradient: LinearGradient(
+                colors: offer.isFree
+                    ? const [Color(0xFF10B981), Color(0xFF06B6D4)]
+                    : const [Color(0xFFF59E0B), Color(0xFFEC4899)],
+              ),
             ),
-            child: Row(
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'BEI / THAMANI',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: AdminColors.textSecondary,
-                          letterSpacing: 0.5,
+                // Top badges + Live publish switch
+                Row(
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          _pill(
+                            offer.isFree ? 'Tazama Bure' : 'Punguzo',
+                            accent,
+                            icon: offer.isFree
+                                ? Icons.card_giftcard_rounded
+                                : Icons.local_offer_rounded,
+                          ),
+                          _pill(
+                            statusInfo.$1,
+                            statusInfo.$2,
+                            liveDot: statusInfo.$3,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (busy)
+                      const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    else
+                      Transform.scale(
+                        scale: 0.85,
+                        child: Switch.adaptive(
+                          value: offer.published,
+                          activeThumbColor: AdminColors.accentSuccess,
+                          onChanged: (_) => _togglePublish(offer),
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      if (offer.isFree)
-                        const Text(
-                          'BURE (TSh 0)',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w900,
-                            color: AdminColors.accentSuccess,
-                          ),
-                        )
-                      else
-                        Wrap(
-                          spacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
+                  ],
+                ),
+                const SizedBox(height: 10),
+
+                // Title & Description
+                Text(
+                  offer.title,
+                  style: const TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                    color: AdminColors.textPrimary,
+                  ),
+                ),
+                if (offer.description.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    offer.description,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AdminColors.textSecondary,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+
+                // Sleek Offer Value Box
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AdminColors.bgPrimary,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0x12FFFFFF)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (offer.isFree)
+                              const Text(
+                                'BURE · TSh 0',
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w900,
+                                  color: AdminColors.accentSuccess,
+                                ),
+                              )
+                            else
+                              Wrap(
+                                spacing: 7,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    fmtTzs(offer.offerPrice),
+                                    style: const TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w900,
+                                      color: AdminColors.accentWarning,
+                                    ),
+                                  ),
+                                  if (offer.originalPrice > offer.offerPrice)
+                                    Text(
+                                      fmtTzs(offer.originalPrice),
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AdminColors.textSecondary,
+                                        decoration: TextDecoration.lineThrough,
+                                      ),
+                                    ),
+                                  if (offer.discountPercent > 0)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AdminColors.accentWarning
+                                            .withValues(alpha: 0.18),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        '-${offer.discountPercent}%',
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w900,
+                                          color: AdminColors.accentWarning,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            const SizedBox(height: 3),
                             Text(
-                              fmtTzs(offer.offerPrice),
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w900,
-                                color: AdminColors.accentWarning,
+                              'Inaisha: ${_formatExpirySmart(offer.expiresAt)}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: offer.isExpired
+                                    ? AdminColors.accentDanger
+                                    : AdminColors.textSecondary,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
-                            if (offer.originalPrice > offer.offerPrice)
-                              Text(
-                                fmtTzs(offer.originalPrice),
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AdminColors.textSecondary,
-                                  decoration: TextDecoration.lineThrough,
-                                ),
-                              ),
-                            if (offer.discountPercent > 0)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AdminColors.accentWarning.withValues(
-                                    alpha: 0.2,
-                                  ),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  '-${offer.discountPercent}%',
-                                  style: const TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: AdminColors.accentWarning,
-                                  ),
-                                ),
-                              ),
                           ],
                         ),
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0x1A38BDF8),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(0x3338BDF8),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.schedule_rounded,
+                              size: 13.5,
+                              color: Color(0xFF38BDF8),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              offer.periodLabel,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF38BDF8),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
-                Container(
-                  height: 34,
-                  width: 1,
-                  color: const Color(0x1AFFFFFF),
-                ),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                const SizedBox(height: 12),
+
+                // Claims Progress Bar
+                Row(
                   children: [
-                    const Text(
-                      'MUDA WA OFA',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: AdminColors.textSecondary,
-                        letterSpacing: 0.5,
+                    Expanded(
+                      child: Text(
+                        offer.maxClaims > 0
+                            ? 'Waliopokea: ${offer.claimedCount} / ${offer.maxClaims}'
+                            : 'Waliopokea: ${offer.claimedCount} (Bila kikomo)',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AdminColors.textSecondary,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      offer.periodLabel,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF38BDF8),
+                    if (offer.maxClaims > 0 && offer.remainingClaims != null)
+                      Text(
+                        '${offer.remainingClaims} zimebaki',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: offer.isExhausted
+                              ? AdminColors.accentDanger
+                              : accent,
+                        ),
+                      ),
+                  ],
+                ),
+                if (offer.maxClaims > 0) ...[
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 6,
+                      backgroundColor: const Color(0x14FFFFFF),
+                      color: offer.isExhausted ? AdminColors.accentDanger : accent,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+
+                // Clean Action Footer
+                Row(
+                  children: [
+                    Expanded(
+                      child: _tonalActionBtn(
+                        icon: Icons.edit_outlined,
+                        label: 'Hariri',
+                        onTap: () => _openEditor(editing: offer),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _tonalActionBtn(
+                        icon: Icons.people_outline_rounded,
+                        label: 'Watu (${offer.claimedCount})',
+                        onTap: () => _openClaimsSheet(offer),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    InkWell(
+                      onTap: () => _deleteOffer(offer),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        width: 38,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: AdminColors.accentDanger.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AdminColors.accentDanger.withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.delete_outline_rounded,
+                          size: 17,
+                          color: AdminColors.accentDanger,
+                        ),
                       ),
                     ),
                   ],
@@ -788,126 +1080,39 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
               ],
             ),
           ),
-          const SizedBox(height: 12),
-
-          // ── Claims progress & expiry ─────────────────────────────────────
-          Row(
-            children: [
-              const Icon(
-                Icons.people_outline_rounded,
-                size: 15,
-                color: AdminColors.textSecondary,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  offer.maxClaims > 0
-                      ? '${offer.claimedCount} / ${offer.maxClaims} wamechukua (${offer.remainingClaims} zimebaki)'
-                      : '${offer.claimedCount} wamechukua (Bila kikomo)',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AdminColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (offer.maxClaims > 0) ...[
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 6,
-                backgroundColor: const Color(0x1AFFFFFF),
-                color: offer.isExhausted ? AdminColors.accentDanger : accent,
-              ),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              const Icon(
-                Icons.schedule_rounded,
-                size: 15,
-                color: AdminColors.textSecondary,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                'Inaisha: ${_formatDateTime(offer.expiresAt)}',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: offer.isExpired
-                      ? AdminColors.accentDanger
-                      : AdminColors.textSecondary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-
-          // ── Action bar ───────────────────────────────────────────────────
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _actionChip(
-                icon: Icons.edit_rounded,
-                label: 'Hariri',
-                onTap: () => _openEditor(editing: offer),
-              ),
-              _actionChip(
-                icon: Icons.fact_check_rounded,
-                label: 'Waliopokea (${offer.claimedCount})',
-                onTap: () => _openClaimsSheet(offer),
-              ),
-              _actionChip(
-                icon: offer.published
-                    ? Icons.visibility_off_rounded
-                    : Icons.publish_rounded,
-                label: offer.published ? 'Ficha' : 'Chapisha',
-                color: offer.published
-                    ? AdminColors.textSecondary
-                    : AdminColors.accentSuccess,
-                onTap: () => _togglePublish(offer),
-              ),
-              _actionChip(
-                icon: Icons.delete_outline_rounded,
-                label: 'Futa',
-                color: AdminColors.accentDanger,
-                onTap: () => _deleteOffer(offer),
-              ),
-            ],
-          ),
         ],
       ),
     );
   }
 
-  Widget _badge(String text, Color color, {IconData? icon}) {
+  Widget _pill(String label, Color color, {IconData? icon, bool liveDot = false}) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.32)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (icon != null) ...[
-            Icon(icon, size: 12.5, color: color),
+          if (liveDot) ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 5),
+          ] else if (icon != null) ...[
+            Icon(icon, size: 12, color: color),
             const SizedBox(width: 4),
           ],
           Text(
-            text,
+            label,
             style: TextStyle(
               fontSize: 10.5,
               fontWeight: FontWeight.w800,
               color: color,
-              letterSpacing: 0.3,
             ),
           ),
         ],
@@ -915,33 +1120,37 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
     );
   }
 
-  Widget _actionChip({
+  Widget _tonalActionBtn({
     required IconData icon,
     required String label,
     required VoidCallback onTap,
-    Color color = AdminColors.textPrimary,
   }) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
-          color: AdminColors.bgSecondary,
+          color: const Color(0x0FFFFFFF),
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: const Color(0x1AFFFFFF)),
+          border: Border.all(color: const Color(0x14FFFFFF)),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 14.5, color: color),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: color,
+            Icon(icon, size: 15, color: AdminColors.textPrimary),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AdminColors.textPrimary,
+                ),
               ),
             ),
           ],
@@ -951,8 +1160,64 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
   }
 }
 
-class _OfferEditorDialog extends StatefulWidget {
-  const _OfferEditorDialog({
+class _GradientCtaButton extends StatelessWidget {
+  const _GradientCtaButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(13),
+        child: Ink(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
+            ),
+            borderRadius: BorderRadius.circular(13),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x4D6366F1),
+                blurRadius: 16,
+                offset: Offset(0, 5),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: Colors.white, size: 19),
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 13.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModernOfferComposerDialog extends StatefulWidget {
+  const _ModernOfferComposerDialog({
     required this.auth,
     required this.pricing,
     required this.onToast,
@@ -967,10 +1232,12 @@ class _OfferEditorDialog extends StatefulWidget {
   final VoidCallback? onUnauthorized;
 
   @override
-  State<_OfferEditorDialog> createState() => _OfferEditorDialogState();
+  State<_ModernOfferComposerDialog> createState() =>
+      _ModernOfferComposerDialogState();
 }
 
-class _OfferEditorDialogState extends State<_OfferEditorDialog> {
+class _ModernOfferComposerDialogState
+    extends State<_ModernOfferComposerDialog> {
   late final TextEditingController _titleCtrl;
   late final TextEditingController _descCtrl;
   late final TextEditingController _origPriceCtrl;
@@ -978,7 +1245,7 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
   late final TextEditingController _durationValCtrl;
   late final TextEditingController _maxClaimsCtrl;
 
-  String _offerType = 'free_access'; // free_access | price_discount
+  String _offerType = 'free_access';
   String? _selectedPlanKey;
   String _durationUnit = 'days'; // hours | days | weeks
   late DateTime _expiresAt;
@@ -991,8 +1258,7 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
     _offerType = e?.offerType ?? 'free_access';
     _selectedPlanKey = e?.planKey;
     _durationUnit = e?.durationUnit ?? 'days';
-    _expiresAt =
-        e?.expiresAt ?? DateTime.now().add(const Duration(hours: 24));
+    _expiresAt = e?.expiresAt ?? DateTime.now().add(const Duration(hours: 24));
 
     _titleCtrl = TextEditingController(text: e?.title ?? '');
     _descCtrl = TextEditingController(text: e?.description ?? '');
@@ -1046,7 +1312,8 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
 
   Future<void> _pickExpiryDateTime() async {
     final now = DateTime.now();
-    final initial = _expiresAt.isAfter(now) ? _expiresAt : now.add(const Duration(hours: 2));
+    final initial =
+        _expiresAt.isAfter(now) ? _expiresAt : now.add(const Duration(hours: 2));
     final date = await showDatePicker(
       context: context,
       initialDate: initial,
@@ -1073,7 +1340,7 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
   Future<void> _submit({required bool publish}) async {
     final title = _titleCtrl.text.trim();
     if (title.isEmpty) {
-      widget.onToast('Tafadhali andika kichwa cha ofa.', isError: true);
+      widget.onToast('Andika kichwa cha ofa.', isError: true);
       return;
     }
     final durationVal = int.tryParse(_durationValCtrl.text.trim()) ?? 0;
@@ -1083,7 +1350,8 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
     }
     final maxClaims = int.tryParse(_maxClaimsCtrl.text.trim()) ?? -1;
     if (maxClaims < 0) {
-      widget.onToast('Weka idadi sahihi ya nafasi (0 = bila kikomo).', isError: true);
+      widget.onToast('Weka idadi sahihi ya nafasi (0 = bila kikomo).',
+          isError: true);
       return;
     }
     final origPrice = double.tryParse(_origPriceCtrl.text.trim()) ?? 0;
@@ -1093,7 +1361,7 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
       return;
     }
     if (!_expiresAt.isAfter(DateTime.now())) {
-      widget.onToast('Tarehe ya kuisha ofa lazima iwe baadaye.', isError: true);
+      widget.onToast('Muda wa kuisha ofa lazima uwe baadaye.', isError: true);
       return;
     }
 
@@ -1145,9 +1413,7 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
         return;
       }
       widget.onToast(
-        publish
-            ? 'Ofa imechapishwa kwa mafanikio!'
-            : 'Ofa imehifadhiwa kama rasimu.',
+        publish ? 'Ofa imechapishwa hewani!' : 'Ofa imehifadhiwa kama rasimu.',
       );
       if (mounted) Navigator.of(context).pop(true);
     } catch (_) {
@@ -1169,6 +1435,8 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
   @override
   Widget build(BuildContext context) {
     final isFree = _offerType == 'free_access';
+    final accent =
+        isFree ? AdminColors.accentSuccess : AdminColors.accentWarning;
     final orig = double.tryParse(_origPriceCtrl.text.trim()) ?? 0;
     final offer = double.tryParse(_offerPriceCtrl.text.trim()) ?? 0;
     final discPct = (!isFree && orig > 0 && offer > 0 && offer < orig)
@@ -1176,33 +1444,37 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
         : 0;
 
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+      backgroundColor: AdminColors.bgSecondary,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: const BorderSide(color: Color(0x1FFFFFFF)),
+      ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 780),
+        constraints: const BoxConstraints(maxWidth: 620, maxHeight: 800),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // ── Dialog Header ────────────────────────────────────────────────
-            Container(
-              padding: const EdgeInsets.fromLTRB(22, 18, 14, 16),
-              decoration: const BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(color: Color(0x14FFFFFF)),
-                ),
-              ),
+            // Modern Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 12, 14),
               child: Row(
                 children: [
                   Container(
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFFF59E0B), Color(0xFFEA580C)],
+                      gradient: LinearGradient(
+                        colors: isFree
+                            ? const [Color(0xFF10B981), Color(0xFF06B6D4)]
+                            : const [Color(0xFFF59E0B), Color(0xFFEC4899)],
                       ),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Icon(
-                      Icons.local_offer_rounded,
+                    child: Icon(
+                      isFree
+                          ? Icons.card_giftcard_rounded
+                          : Icons.local_offer_rounded,
                       color: Colors.white,
                       size: 20,
                     ),
@@ -1213,19 +1485,17 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          widget.editing == null
-                              ? 'Unda Ofa Mpya'
-                              : 'Hariri Ofa',
+                          widget.editing == null ? 'Unda Ofa Mpya' : 'Hariri Ofa',
                           style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 17.5,
+                            fontWeight: FontWeight.w900,
                             color: AdminColors.textPrimary,
                           ),
                         ),
                         const Text(
-                          'Watumiaji wataona popup nzuri wanapofungua Washa TV',
+                          'Popup ya kisasa itakayoonekana app ikifunguliwa',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             color: AdminColors.textSecondary,
                           ),
                         ),
@@ -1233,28 +1503,63 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                     ),
                   ),
                   IconButton(
-                    onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-                    icon: const Icon(Icons.close_rounded),
+                    onPressed:
+                        _saving ? null : () => Navigator.of(context).pop(false),
+                    icon: const Icon(Icons.close_rounded, size: 20),
                   ),
                 ],
               ),
             ),
+            const Divider(height: 1),
 
-            // ── Scrollable Form ──────────────────────────────────────────────
+            // Form Body
             Flexible(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // 1. Offer Title & Description
-                    _label('1. Kichwa cha Ofa (Offer Title)'),
-                    const SizedBox(height: 6),
+                    // Segmented Type Switcher
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: AdminColors.bgPrimary,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0x18FFFFFF)),
+                      ),
+                      child: Row(
+                        children: [
+                          _typeSegment(
+                            selected: isFree,
+                            icon: Icons.card_giftcard_rounded,
+                            label: 'Tazama Bure',
+                            color: AdminColors.accentSuccess,
+                            onTap: () =>
+                                setState(() => _offerType = 'free_access'),
+                          ),
+                          const SizedBox(width: 4),
+                          _typeSegment(
+                            selected: !isFree,
+                            icon: Icons.discount_rounded,
+                            label: 'Punguzo la Bei',
+                            color: AdminColors.accentWarning,
+                            onTap: () =>
+                                setState(() => _offerType = 'price_discount'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Title & Description
+                    _sectionLabel('Taarifa za Ofa'),
+                    const SizedBox(height: 8),
                     TextField(
                       controller: _titleCtrl,
                       onChanged: (_) => setState(() {}),
-                      decoration: _inputDeco(
-                        hint: 'mf. Ofa ya Weekend — Tazama Channel Zote Bure!',
+                      decoration: _modernInput(
+                        label: 'Kichwa cha Ofa',
+                        hint: 'mf. Ofa ya Weekend — Tazama Bure!',
                         icon: Icons.title_rounded,
                       ),
                     ),
@@ -1263,63 +1568,33 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                       controller: _descCtrl,
                       maxLines: 2,
                       onChanged: (_) => setState(() {}),
-                      decoration: _inputDeco(
-                        hint: 'Maelezo mafupi (hiari), mf. Wahi sasa kabla nafasi hazijaisha!',
+                      decoration: _modernInput(
+                        label: 'Maelezo mafupi (Hiari)',
+                        hint: 'Wahi sasa kabla nafasi hazijaisha!',
                         icon: Icons.notes_rounded,
                       ),
                     ),
-                    const SizedBox(height: 18),
 
-                    // 2. Offer Type Selector (Free Watching vs Price Discount)
-                    _label('2. Chagua Aina ya Ofa'),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _typeCard(
-                            selected: isFree,
-                            title: 'Tazama Bure',
-                            subtitle: 'Fungua channel zote bure bila kulipa',
-                            icon: Icons.card_giftcard_rounded,
-                            color: AdminColors.accentSuccess,
-                            onTap: () => setState(() => _offerType = 'free_access'),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: _typeCard(
-                            selected: !isFree,
-                            title: 'Punguzo la Bei',
-                            subtitle: 'Weka bei maalumu ya punguzo',
-                            icon: Icons.discount_rounded,
-                            color: AdminColors.accentWarning,
-                            onTap: () => setState(() => _offerType = 'price_discount'),
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    // 3. Plan & Price (only for price_discount)
+                    // Plan & Price (for price_discount)
                     if (!isFree) ...[
                       const SizedBox(height: 18),
-                      _label('3. Chagua Kifurushi na Bei ya Punguzo (TZS)'),
+                      _sectionLabel('Kifurushi & Bei ya Punguzo (TZS)'),
                       const SizedBox(height: 8),
                       Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
+                        spacing: 7,
+                        runSpacing: 7,
                         children: [
                           for (final entry in widget.pricing.entries)
-                            ChoiceChip(
-                              label: Text(
-                                '${entry.value.name} (${fmtTzs(entry.value.price)})',
-                              ),
+                            _selectChip(
+                              label:
+                                  '${entry.value.name} · ${fmtTzs(entry.value.price)}',
                               selected: _selectedPlanKey == entry.key,
-                              onSelected: (_) => _applyPlanPreset(entry.key),
+                              onTap: () => _applyPlanPreset(entry.key),
                             ),
-                          ChoiceChip(
-                            label: const Text('Bei Maalum'),
+                          _selectChip(
+                            label: 'Bei Maalum',
                             selected: _selectedPlanKey == null,
-                            onSelected: (_) => _applyPlanPreset(null),
+                            onTap: () => _applyPlanPreset(null),
                           ),
                         ],
                       ),
@@ -1327,86 +1602,45 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                       Row(
                         children: [
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Bei ya Kawaida (TZS)',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: AdminColors.textSecondary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 5),
-                                TextField(
-                                  controller: _origPriceCtrl,
-                                  keyboardType: TextInputType.number,
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.digitsOnly,
-                                  ],
-                                  onChanged: (_) => setState(() {}),
-                                  decoration: _inputDeco(
-                                    hint: '25000',
-                                    icon: Icons.payments_outlined,
-                                  ),
-                                ),
+                            child: TextField(
+                              controller: _origPriceCtrl,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
                               ],
+                              onChanged: (_) => setState(() {}),
+                              decoration: _modernInput(
+                                label: 'Bei ya Kawaida',
+                                hint: '25000',
+                                icon: Icons.payments_outlined,
+                              ),
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 10),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Text(
-                                      'Bei ya Ofa (TZS)',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        color: AdminColors.accentWarning,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    if (discPct > 0) ...[
-                                      const Spacer(),
-                                      Text(
-                                        '-$discPct% OFF',
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          color: AdminColors.accentSuccess,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                                const SizedBox(height: 5),
-                                TextField(
-                                  controller: _offerPriceCtrl,
-                                  keyboardType: TextInputType.number,
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.digitsOnly,
-                                  ],
-                                  onChanged: (_) => setState(() {}),
-                                  decoration: _inputDeco(
-                                    hint: '10000',
-                                    icon: Icons.local_offer_rounded,
-                                  ),
-                                ),
+                            child: TextField(
+                              controller: _offerPriceCtrl,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
                               ],
+                              onChanged: (_) => setState(() {}),
+                              decoration: _modernInput(
+                                label: discPct > 0
+                                    ? 'Bei ya Ofa (-$discPct%)'
+                                    : 'Bei ya Ofa',
+                                hint: '10000',
+                                icon: Icons.local_offer_rounded,
+                              ),
                             ),
                           ),
                         ],
                       ),
                     ],
 
-                    // 4. Offer Period (Hours / Days / Weeks + value input)
+                    // Offer Period (Value + Hours/Days/Weeks Select)
                     const SizedBox(height: 18),
-                    _label(
-                      '${isFree ? '3' : '4'}. Muda wa Kufurahia Ofa (Masaa / Siku / Wiki)',
-                    ),
+                    _sectionLabel('Muda wa Kufurahia Ofa'),
                     const SizedBox(height: 8),
                     Row(
                       children: [
@@ -1419,9 +1653,10 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                               FilteringTextInputFormatter.digitsOnly,
                             ],
                             onChanged: (_) => setState(() {}),
-                            decoration: _inputDeco(
-                              hint: 'Thamani (mf. 24)',
-                              icon: Icons.timer_rounded,
+                            decoration: _modernInput(
+                              label: 'Thamani',
+                              hint: '24',
+                              icon: Icons.timer_outlined,
                             ),
                           ),
                         ),
@@ -1429,12 +1664,13 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                         Expanded(
                           flex: 3,
                           child: Container(
+                            height: 52,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             decoration: BoxDecoration(
                               color: AdminColors.bgPrimary,
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(13),
                               border: Border.all(
-                                color: const Color(0x1FFFFFFF),
+                                color: const Color(0x1EFFFFFF),
                               ),
                             ),
                             child: DropdownButtonHideUnderline(
@@ -1472,31 +1708,31 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        _presetChip('Masaa 6', () {
+                        _quickChip('Masaa 6', () {
                           setState(() {
                             _durationUnit = 'hours';
                             _durationValCtrl.text = '6';
                           });
                         }),
-                        _presetChip('Masaa 24', () {
+                        _quickChip('Masaa 24', () {
                           setState(() {
                             _durationUnit = 'hours';
                             _durationValCtrl.text = '24';
                           });
                         }),
-                        _presetChip('Siku 3', () {
+                        _quickChip('Siku 3', () {
                           setState(() {
                             _durationUnit = 'days';
                             _durationValCtrl.text = '3';
                           });
                         }),
-                        _presetChip('Wiki 1', () {
+                        _quickChip('Wiki 1', () {
                           setState(() {
                             _durationUnit = 'weeks';
                             _durationValCtrl.text = '1';
                           });
                         }),
-                        _presetChip('Wiki 2', () {
+                        _quickChip('Wiki 2', () {
                           setState(() {
                             _durationUnit = 'weeks';
                             _durationValCtrl.text = '2';
@@ -1505,19 +1741,18 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                       ],
                     ),
 
-                    // 5. Max Claims
+                    // Max Claims
                     const SizedBox(height: 18),
-                    _label(
-                      '${isFree ? '4' : '5'}. Idadi ya Watumiaji Watakaoweza Kuchukua Ofa',
-                    ),
+                    _sectionLabel('Idadi ya Nafasi (Max Claims)'),
                     const SizedBox(height: 8),
                     TextField(
                       controller: _maxClaimsCtrl,
                       keyboardType: TextInputType.number,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       onChanged: (_) => setState(() {}),
-                      decoration: _inputDeco(
-                        hint: 'mf. 100 (andika 0 kwa bila kikomo)',
+                      decoration: _modernInput(
+                        label: 'Idadi ya watumiaji (0 = bila kikomo)',
+                        hint: '100',
                         icon: Icons.groups_rounded,
                       ),
                     ),
@@ -1527,38 +1762,36 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                       runSpacing: 6,
                       children: [
                         for (final n in [20, 50, 100, 250, 500, 0])
-                          _presetChip(
+                          _quickChip(
                             n == 0 ? 'Bila kikomo' : 'Watu $n',
                             () => setState(() => _maxClaimsCtrl.text = '$n'),
                           ),
                       ],
                     ),
 
-                    // 6. Expiry Date & Time
+                    // Expiry Date & Time
                     const SizedBox(height: 18),
-                    _label(
-                      '${isFree ? '5' : '6'}. Ofa Itaisha Lini (Offer Expiration)',
-                    ),
+                    _sectionLabel('Muda wa Kuisha Ofa'),
                     const SizedBox(height: 8),
                     InkWell(
                       onTap: _pickExpiryDateTime,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(13),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
-                          vertical: 14,
+                          vertical: 13,
                         ),
                         decoration: BoxDecoration(
                           color: AdminColors.bgPrimary,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0x1FFFFFFF)),
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(color: const Color(0x1EFFFFFF)),
                         ),
                         child: Row(
                           children: [
                             const Icon(
                               Icons.event_available_rounded,
-                              color: AdminColors.accentPrimary,
-                              size: 20,
+                              color: Color(0xFF818CF8),
+                              size: 19,
                             ),
                             const SizedBox(width: 10),
                             Expanded(
@@ -1570,12 +1803,22 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                                 ),
                               ),
                             ),
-                            const Text(
-                              'Badili',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF818CF8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0x1F818CF8),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                'Badili',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF818CF8),
+                                ),
                               ),
                             ),
                           ],
@@ -1587,77 +1830,74 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        _presetChip('+Masaa 6', () {
-                          setState(
-                            () => _expiresAt = DateTime.now().add(
-                              const Duration(hours: 6),
-                            ),
-                          );
+                        _quickChip('+Masaa 6', () {
+                          setState(() => _expiresAt =
+                              DateTime.now().add(const Duration(hours: 6)));
                         }),
-                        _presetChip('+Masaa 24', () {
-                          setState(
-                            () => _expiresAt = DateTime.now().add(
-                              const Duration(hours: 24),
-                            ),
-                          );
+                        _quickChip('+Masaa 24', () {
+                          setState(() => _expiresAt =
+                              DateTime.now().add(const Duration(hours: 24)));
                         }),
-                        _presetChip('+Siku 3', () {
-                          setState(
-                            () => _expiresAt = DateTime.now().add(
-                              const Duration(days: 3),
-                            ),
-                          );
+                        _quickChip('+Siku 3', () {
+                          setState(() => _expiresAt =
+                              DateTime.now().add(const Duration(days: 3)));
                         }),
-                        _presetChip('+Siku 7', () {
-                          setState(
-                            () => _expiresAt = DateTime.now().add(
-                              const Duration(days: 7),
-                            ),
-                          );
+                        _quickChip('+Siku 7', () {
+                          setState(() => _expiresAt =
+                              DateTime.now().add(const Duration(days: 7)));
                         }),
                       ],
                     ),
 
-                    // ── Live Preview ─────────────────────────────────────────
+                    // Sleek Live Popup Preview
                     const SizedBox(height: 20),
-                    _label('Muonekano wa Popup kwa Mtumiaji (Preview)'),
+                    _sectionLabel('Muonekano wa Popup kwa Mtumiaji'),
                     const SizedBox(height: 8),
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(18),
+                        borderRadius: BorderRadius.circular(20),
                         gradient: LinearGradient(
                           begin: Alignment.topLeft,
                           end: Alignment.bottomRight,
                           colors: isFree
-                              ? const [Color(0xFF0A2E26), Color(0xFF111827)]
-                              : const [Color(0xFF2E2208), Color(0xFF111827)],
+                              ? const [Color(0xFF0A2E27), Color(0xFF0F172A)]
+                              : const [Color(0xFF332307), Color(0xFF0F172A)],
                         ),
                         border: Border.all(
-                          color: (isFree
-                                  ? AdminColors.accentSuccess
-                                  : AdminColors.accentWarning)
-                              .withValues(alpha: 0.5),
+                          color: accent.withValues(alpha: 0.45),
                         ),
                       ),
                       child: Column(
                         children: [
-                          Text(
-                            isFree ? 'OFA YA BURE MAALUM' : 'PUNGUZO MAALUM',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 1.1,
-                              color: isFree
-                                  ? AdminColors.accentSuccess
-                                  : AdminColors.accentWarning,
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              isFree
+                                  ? 'OFA YA BURE · CHANNELS ZOTE'
+                                  : discPct > 0
+                                      ? 'PUNGUZO -$discPct% OFF'
+                                      : 'PUNGUZO MAALUM',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.7,
+                                color: accent,
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 8),
                           Text(
                             _titleCtrl.text.trim().isEmpty
-                                ? 'Kichwa cha ofa yako kitaonekana hapa'
+                                ? 'Kichwa cha ofa kitaonekana hapa'
                                 : _titleCtrl.text.trim(),
                             textAlign: TextAlign.center,
                             style: const TextStyle(
@@ -1666,22 +1906,21 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                               color: Colors.white,
                             ),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           Text(
                             isFree
                                 ? 'BURE · ${_periodPreview()}'
-                                : '${fmtTzs(offer)} · ${_periodPreview()}${discPct > 0 ? ' (-$discPct%)' : ''}',
+                                : '${fmtTzs(offer)} · ${_periodPreview()}',
                             style: TextStyle(
-                              fontSize: 18,
+                              fontSize: 19,
                               fontWeight: FontWeight.w900,
-                              color: isFree
-                                  ? AdminColors.accentSuccess
-                                  : AdminColors.accentWarning,
+                              color: accent,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             'Nafasi: ${_maxClaimsCtrl.text.trim() == '0' ? 'Bila kikomo' : _maxClaimsCtrl.text.trim()} · Inaisha ${_formatDateTime(_expiresAt)}',
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontSize: 11,
                               color: AdminColors.textSecondary,
@@ -1695,9 +1934,9 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
               ),
             ),
 
-            // ── Dialog Footer Buttons ────────────────────────────────────────
+            // Footer Actions
             Container(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
               decoration: const BoxDecoration(
                 border: Border(top: BorderSide(color: Color(0x14FFFFFF))),
               ),
@@ -1711,24 +1950,27 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                         side: const BorderSide(color: Color(0x26FFFFFF)),
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(13),
                         ),
                       ),
                       child: const Text(
-                        'Hifadhi Rasimu',
+                        'Rasimu',
                         style: TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
                     flex: 2,
                     child: FilledButton.icon(
                       onPressed: _saving ? null : () => _submit(publish: true),
                       style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFFF59E0B),
+                        backgroundColor: accent,
                         foregroundColor: const Color(0xFF0A0E17),
                         padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(13),
+                        ),
                       ),
                       icon: _saving
                           ? const SizedBox(
@@ -1739,11 +1981,11 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
                                 color: Color(0xFF0A0E17),
                               ),
                             )
-                          : const Icon(Icons.publish_rounded, size: 19),
+                          : const Icon(Icons.rocket_launch_rounded, size: 18),
                       label: Text(
                         widget.editing == null
-                            ? 'Unda na Chapisha Sasa'
-                            : 'Hifadhi na Chapisha',
+                            ? 'Chapisha Ofa Sasa'
+                            : 'Hifadhi & Chapisha',
                         style: const TextStyle(fontWeight: FontWeight.w900),
                       ),
                     ),
@@ -1757,107 +1999,133 @@ class _OfferEditorDialogState extends State<_OfferEditorDialog> {
     );
   }
 
-  Widget _label(String text) {
-    return Text(
-      text,
-      style: const TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w800,
-        color: AdminColors.textPrimary,
+  Widget _typeSegment({
+    required bool selected,
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 170),
+          padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+          decoration: BoxDecoration(
+            color: selected ? color.withValues(alpha: 0.18) : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected ? color : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: selected ? color : AdminColors.textSecondary),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: selected ? color : AdminColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  InputDecoration _inputDeco({required String hint, required IconData icon}) {
+  Widget _sectionLabel(String text) {
+    return Text(
+      text,
+      style: const TextStyle(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w800,
+        color: AdminColors.textPrimary,
+        letterSpacing: 0.2,
+      ),
+    );
+  }
+
+  InputDecoration _modernInput({
+    required String label,
+    required String hint,
+    required IconData icon,
+  }) {
     return InputDecoration(
+      labelText: label,
       hintText: hint,
-      hintStyle: const TextStyle(color: AdminColors.textSecondary, fontSize: 13),
+      labelStyle: const TextStyle(fontSize: 12.5, color: AdminColors.textSecondary),
+      hintStyle: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
       prefixIcon: Icon(icon, size: 18, color: AdminColors.textSecondary),
       filled: true,
       fillColor: AdminColors.bgPrimary,
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
+        borderRadius: BorderRadius.circular(13),
+        borderSide: const BorderSide(color: Color(0x1EFFFFFF)),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0x1FFFFFFF)),
+        borderRadius: BorderRadius.circular(13),
+        borderSide: const BorderSide(color: Color(0x1EFFFFFF)),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AdminColors.accentPrimary),
+        borderRadius: BorderRadius.circular(13),
+        borderSide: const BorderSide(color: AdminColors.accentPrimary, width: 1.5),
       ),
     );
   }
 
-  Widget _typeCard({
+  Widget _selectChip({
+    required String label,
     required bool selected,
-    required String title,
-    required String subtitle,
-    required IconData icon,
-    required Color color,
     required VoidCallback onTap,
   }) {
-    return InkWell(
+    return GestureDetector(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.all(14),
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         decoration: BoxDecoration(
-          color: selected ? color.withValues(alpha: 0.14) : AdminColors.bgPrimary,
-          borderRadius: BorderRadius.circular(14),
+          color: selected
+              ? AdminColors.accentWarning.withValues(alpha: 0.18)
+              : AdminColors.bgPrimary,
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: selected ? color : const Color(0x1AFFFFFF),
-            width: selected ? 1.8 : 1,
+            color: selected ? AdminColors.accentWarning : const Color(0x1AFFFFFF),
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: color, size: 22),
-                const Spacer(),
-                if (selected)
-                  Icon(Icons.check_circle_rounded, color: color, size: 18),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w800,
-                color: AdminColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 3),
-            Text(
-              subtitle,
-              style: const TextStyle(
-                fontSize: 11,
-                color: AdminColors.textSecondary,
-                height: 1.3,
-              ),
-            ),
-          ],
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: selected ? AdminColors.accentWarning : AdminColors.textSecondary,
+          ),
         ),
       ),
     );
   }
 
-  Widget _presetChip(String label, VoidCallback onTap) {
+  Widget _quickChip(String label, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: AdminColors.bgTertiary,
+          color: const Color(0x0FFFFFFF),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: const Color(0x1AFFFFFF)),
+          border: Border.all(color: const Color(0x18FFFFFF)),
         ),
         child: Text(
           label,
@@ -1917,8 +2185,13 @@ class _OfferClaimsDialogState extends State<_OfferClaimsDialog> {
   @override
   Widget build(BuildContext context) {
     return Dialog(
+      backgroundColor: AdminColors.bgSecondary,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: const BorderSide(color: Color(0x1AFFFFFF)),
+      ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 580),
+        constraints: const BoxConstraints(maxWidth: 500, maxHeight: 560),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1931,7 +2204,7 @@ class _OfferClaimsDialogState extends State<_OfferClaimsDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Waliopokea: ${widget.offer.title}',
+                          widget.offer.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -1940,7 +2213,7 @@ class _OfferClaimsDialogState extends State<_OfferClaimsDialog> {
                           ),
                         ),
                         Text(
-                          'Jumla: ${_claims.length}',
+                          'Waliopokea ofa: ${_claims.length}',
                           style: const TextStyle(
                             fontSize: 12,
                             color: AdminColors.textSecondary,
@@ -1956,7 +2229,7 @@ class _OfferClaimsDialogState extends State<_OfferClaimsDialog> {
                 ],
               ),
             ),
-            const Divider(),
+            const Divider(height: 1),
             Flexible(
               child: _loading
                   ? const Padding(
@@ -1983,17 +2256,26 @@ class _OfferClaimsDialogState extends State<_OfferClaimsDialog> {
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
                                 color: AdminColors.bgPrimary,
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius: BorderRadius.circular(13),
                                 border: Border.all(
                                   color: const Color(0x14FFFFFF),
                                 ),
                               ),
                               child: Row(
                                 children: [
-                                  const Icon(
-                                    Icons.verified_user_rounded,
-                                    color: AdminColors.accentSuccess,
-                                    size: 20,
+                                  Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      color: AdminColors.accentSuccess
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: const Icon(
+                                      Icons.verified_user_rounded,
+                                      color: AdminColors.accentSuccess,
+                                      size: 18,
+                                    ),
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
@@ -2003,6 +2285,8 @@ class _OfferClaimsDialogState extends State<_OfferClaimsDialog> {
                                       children: [
                                         Text(
                                           c.userName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
                                             fontWeight: FontWeight.w700,
                                             fontSize: 13.5,
@@ -2010,18 +2294,21 @@ class _OfferClaimsDialogState extends State<_OfferClaimsDialog> {
                                         ),
                                         Text(
                                           '${c.deviceId}${c.phone.isNotEmpty && c.phone != 'N/A' ? ' · ${c.phone}' : ''}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
-                                            fontSize: 11.5,
+                                            fontSize: 11,
                                             color: AdminColors.textSecondary,
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
+                                  const SizedBox(width: 8),
                                   Text(
                                     _formatDateTime(c.claimedAt),
                                     style: const TextStyle(
-                                      fontSize: 11,
+                                      fontSize: 10.5,
                                       color: AdminColors.textSecondary,
                                     ),
                                   ),
@@ -2044,6 +2331,17 @@ String _formatDateTime(DateTime dt) {
   final hh = dt.hour.toString().padLeft(2, '0');
   final mm = dt.minute.toString().padLeft(2, '0');
   return '$d/$m/${dt.year} · $hh:$mm';
+}
+
+String _formatExpirySmart(DateTime dt) {
+  final diff = dt.difference(DateTime.now());
+  if (diff.isNegative) return 'Imeisha (${_formatDateTime(dt)})';
+  if (diff.inHours < 24) {
+    final h = diff.inHours;
+    final m = diff.inMinutes % 60;
+    return h > 0 ? 'Baada ya saa $h dak $m' : 'Baada ya dak $m';
+  }
+  return _formatDateTime(dt);
 }
 
 String? _extractError(String body) {
