@@ -229,23 +229,20 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
       children: [
         // ── Header banner ────────────────────────────────────────────────────
         Container(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(18),
           decoration: adminCardDecoration(
             radius: 22,
             glow: const Color(0xFFF59E0B),
           ),
-          child: Wrap(
-            spacing: 16,
-            runSpacing: 14,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    width: 48,
-                    height: 48,
+                    width: 46,
+                    height: 46,
                     decoration: BoxDecoration(
                       gradient: const LinearGradient(
                         colors: [Color(0xFFF59E0B), Color(0xFFEA580C)],
@@ -255,35 +252,40 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
                     child: const Icon(
                       Icons.local_offer_rounded,
                       color: Colors.white,
-                      size: 26,
+                      size: 25,
                     ),
                   ),
-                  const SizedBox(width: 14),
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Ofa za Watumiaji',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: AdminColors.textPrimary,
+                  const SizedBox(width: 13),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Ofa za Watumiaji',
+                          style: TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.w800,
+                            color: AdminColors.textPrimary,
+                          ),
                         ),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        'Unda ofa za kutazama bure au punguzo la bei · Huonekana kama Popup kwenye app',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: AdminColors.textSecondary,
+                        SizedBox(height: 3),
+                        Text(
+                          'Unda ofa za kutazama bure au punguzo la bei · Huonekana kama Popup kwenye app',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AdminColors.textSecondary,
+                            height: 1.35,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
                 children: [
                   OutlinedButton.icon(
                     onPressed: _loading ? null : () => _loadOffers(),
@@ -301,7 +303,6 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
                     icon: const Icon(Icons.refresh_rounded, size: 18),
                     label: const Text('Onyesha Upya'),
                   ),
-                  const SizedBox(width: 10),
                   FilledButton.icon(
                     onPressed: () => _openEditor(),
                     style: FilledButton.styleFrom(
@@ -619,16 +620,23 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
         children: [
           Row(
             children: [
-              _badge(
-                offer.isFree ? 'TAZAMA BURE' : 'PUNGUZO LA BEI',
-                accent,
-                icon: offer.isFree
-                    ? Icons.card_giftcard_rounded
-                    : Icons.discount_rounded,
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _badge(
+                      offer.isFree ? 'TAZAMA BURE' : 'PUNGUZO LA BEI',
+                      accent,
+                      icon: offer.isFree
+                          ? Icons.card_giftcard_rounded
+                          : Icons.discount_rounded,
+                    ),
+                    _badge(statusBadge.$1, statusBadge.$2),
+                  ],
+                ),
               ),
               const SizedBox(width: 8),
-              _badge(statusBadge.$1, statusBadge.$2),
-              const Spacer(),
               if (busy)
                 const SizedBox(
                   width: 22,
@@ -791,14 +799,16 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
                 color: AdminColors.textSecondary,
               ),
               const SizedBox(width: 6),
-              Text(
-                offer.maxClaims > 0
-                    ? '${offer.claimedCount} / ${offer.maxClaims} wamechukua (${offer.remainingClaims} zimebaki)'
-                    : '${offer.claimedCount} wamechukua (Bila kikomo)',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: AdminColors.textPrimary,
+              Expanded(
+                child: Text(
+                  offer.maxClaims > 0
+                      ? '${offer.claimedCount} / ${offer.maxClaims} wamechukua (${offer.remainingClaims} zimebaki)'
+                      : '${offer.claimedCount} wamechukua (Bila kikomo)',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AdminColors.textPrimary,
+                  ),
                 ),
               ),
             ],
