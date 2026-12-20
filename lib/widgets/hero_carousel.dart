@@ -4,7 +4,7 @@ import '../models/hero_slide.dart';
 import '../theme/app_theme.dart';
 import '../utils/cache_bust_image_url.dart';
 
-/// Netflix-style hero carousel with parallax, depth, swipe, and auto-play progress.
+/// Clean, smooth hero carousel with crisp swipe transitions and auto-play bar.
 class HeroCarousel extends StatefulWidget {
   const HeroCarousel({
     super.key,
@@ -25,27 +25,19 @@ class HeroCarousel extends StatefulWidget {
   State<HeroCarousel> createState() => _HeroCarouselState();
 }
 
-class _HeroCarouselState extends State<HeroCarousel> with TickerProviderStateMixin {
+class _HeroCarouselState extends State<HeroCarousel> with SingleTickerProviderStateMixin {
   late PageController _pageController;
   late AnimationController _progressController;
-  late AnimationController _kenBurnsController;
-  double _currentPage = 0;
 
   @override
   void initState() {
     super.initState();
     final initial = _clampIndex(widget.currentIndex);
-    _currentPage = initial.toDouble();
     _pageController = PageController(
-      viewportFraction: 0.9,
+      viewportFraction: 0.92,
       initialPage: initial,
     );
     _progressController = AnimationController(vsync: this, duration: widget.autoPlayDuration);
-    _kenBurnsController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 8),
-    )..repeat(reverse: true);
-    _pageController.addListener(_onPageScroll);
     _restartProgress();
   }
 
@@ -71,22 +63,14 @@ class _HeroCarouselState extends State<HeroCarousel> with TickerProviderStateMix
 
   @override
   void dispose() {
-    _pageController.removeListener(_onPageScroll);
     _pageController.dispose();
     _progressController.dispose();
-    _kenBurnsController.dispose();
     super.dispose();
   }
 
   int _clampIndex(int i) {
     if (widget.slides.isEmpty) return 0;
     return i.clamp(0, widget.slides.length - 1);
-  }
-
-  void _onPageScroll() {
-    final page = _pageController.page;
-    if (page == null) return;
-    setState(() => _currentPage = page);
   }
 
   void _restartProgress() {
@@ -100,7 +84,7 @@ class _HeroCarouselState extends State<HeroCarousel> with TickerProviderStateMix
     if (!_pageController.hasClients) return;
     await _pageController.animateToPage(
       target,
-      duration: const Duration(milliseconds: 650),
+      duration: const Duration(milliseconds: 450),
       curve: Curves.easeOutCubic,
     );
   }
@@ -122,48 +106,39 @@ class _HeroCarouselState extends State<HeroCarousel> with TickerProviderStateMix
     return Column(
       children: [
         SizedBox(
-          height: 400,
+          height: 230,
           child: PageView.builder(
             controller: _pageController,
             itemCount: count,
             onPageChanged: _onPageChanged,
             physics: const BouncingScrollPhysics(),
             itemBuilder: (context, index) {
-              final delta = (_currentPage - index).abs().clamp(0.0, 1.0);
-              final scale = 1.0 - (delta * 0.04);
-              final opacity = 1.0 - (delta * 0.12);
               final slide = widget.slides[index];
               final isActive = index == active;
-
-              return Transform.scale(
-                scale: scale,
-                child: Opacity(
-                  opacity: opacity.clamp(0.88, 1.0),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: _CarouselCard(
-                      slide: slide,
-                      imageCacheEpoch: widget.imageCacheEpoch,
-                      isActive: isActive,
-                      kenBurns: _kenBurnsController,
-                      progress: isActive ? _progressController : null,
-                    ),
-                  ),
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5),
+                child: _CarouselCard(
+                  slide: slide,
+                  imageCacheEpoch: widget.imageCacheEpoch,
+                  isActive: isActive,
+                  progress: isActive ? _progressController : null,
                 ),
               );
             },
           ),
         ),
-        const SizedBox(height: 16),
-        _CarouselIndicators(
-          count: count,
-          current: active,
-          progress: _progressController,
-          onTap: (i) {
-            widget.onIndexChanged(i);
-            _animateToPage(i);
-          },
-        ),
+        if (count > 1) ...[
+          const SizedBox(height: 12),
+          _CarouselIndicators(
+            count: count,
+            current: active,
+            progress: _progressController,
+            onTap: (i) {
+              widget.onIndexChanged(i);
+              _animateToPage(i);
+            },
+          ),
+        ],
       ],
     );
   }
@@ -174,14 +149,12 @@ class _CarouselCard extends StatelessWidget {
     required this.slide,
     required this.imageCacheEpoch,
     required this.isActive,
-    required this.kenBurns,
     this.progress,
   });
 
   final HeroSlide slide;
   final int imageCacheEpoch;
   final bool isActive;
-  final AnimationController kenBurns;
   final AnimationController? progress;
 
   @override
@@ -189,71 +162,47 @@ class _CarouselCard extends StatelessWidget {
     final imageUrl = imageUrlWithCacheEpoch(slide.imageUrl, imageCacheEpoch);
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(28),
+      borderRadius: BorderRadius.circular(20),
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // Ken Burns zoom on active slide
-          AnimatedBuilder(
-            animation: kenBurns,
-            builder: (_, child) {
-              final scale = isActive ? 1.0 + (kenBurns.value * 0.025) : 1.0;
-              return Transform.scale(scale: scale, child: child);
-            },
-            child: Image.network(
-              imageUrl,
-              fit: BoxFit.cover,
-              filterQuality: FilterQuality.high,
-              gaplessPlayback: true,
-              width: double.infinity,
-              height: double.infinity,
-              alignment: Alignment.center,
-              key: ValueKey('${slide.id}|$imageCacheEpoch|$imageUrl'),
-              loadingBuilder: (_, child, progress) {
-                if (progress == null) return child;
-                return Container(
-                  color: AppTheme.surface,
-                  child: Center(
-                    child: SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: AppTheme.cyan.withValues(alpha: 0.5),
-                      ),
-                    ),
-                  ),
-                );
-              },
-              errorBuilder: (_, _, _) => Container(
+          Image.network(
+            imageUrl,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true,
+            width: double.infinity,
+            height: double.infinity,
+            alignment: Alignment.center,
+            key: ValueKey('${slide.id}|$imageCacheEpoch|$imageUrl'),
+            loadingBuilder: (_, child, p) {
+              if (p == null) return child;
+              return Container(
                 color: AppTheme.surface,
-                alignment: Alignment.center,
-                child: Icon(Icons.broken_image_outlined, size: 40, color: AppTheme.textMuted),
-              ),
+                child: const Center(
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.cyan),
+                  ),
+                ),
+              );
+            },
+            errorBuilder: (_, _, _) => Container(
+              color: AppTheme.surface,
+              alignment: Alignment.center,
+              child: const Icon(Icons.broken_image_outlined, size: 36, color: AppTheme.textMuted),
             ),
           ),
-          // Bottom text scrim only — keeps the image crisp in the upper area.
-          Positioned(
+          const Positioned(
             left: 0,
             right: 0,
             bottom: 0,
-            height: 168,
+            height: 130,
             child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: [
-                    AppTheme.background.withValues(alpha: 0.94),
-                    AppTheme.background.withValues(alpha: 0.42),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.0, 0.62, 1.0],
-                ),
-              ),
+              decoration: BoxDecoration(gradient: AppTheme.heroOverlay),
             ),
           ),
-          // Auto-play progress bar
           if (progress != null)
             Positioned(
               top: 0,
@@ -263,134 +212,72 @@ class _CarouselCard extends StatelessWidget {
                 animation: progress!,
                 builder: (_, _) => LinearProgressIndicator(
                   value: progress!.value,
-                  minHeight: 3,
+                  minHeight: 2.5,
                   backgroundColor: AppTheme.white07,
                   valueColor: const AlwaysStoppedAnimation(AppTheme.cyan),
                 ),
               ),
             ),
-          // Glass edge glow
           Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(28),
+                borderRadius: BorderRadius.circular(20),
                 border: Border.all(
-                  color: isActive
-                      ? AppTheme.cyan.withValues(alpha: 0.28)
-                      : AppTheme.white07,
-                  width: isActive ? 1.25 : 1,
+                  color: isActive ? AppTheme.cyan.withValues(alpha: 0.45) : AppTheme.white07,
+                  width: 1,
                 ),
-                boxShadow: isActive
-                    ? [
-                        BoxShadow(
-                          color: AppTheme.cyan.withValues(alpha: 0.1),
-                          blurRadius: 16,
-                          spreadRadius: -6,
-                        ),
-                      ]
-                    : null,
               ),
             ),
           ),
-          // Content
           Positioned(
-            left: 22,
-            right: 22,
-            bottom: 24,
+            left: 18,
+            right: 18,
+            bottom: 16,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 if (slide.premium) ...[
-                  Row(
-                    children: [
-                      _Badge(
-                        label: 'PREMIUM',
-                        icon: Icons.diamond_rounded,
-                        color: AppTheme.gold,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 400),
-                  switchInCurve: Curves.easeOutCubic,
-                  child: Text(
-                    slide.title,
-                    key: ValueKey(slide.title),
-                    style: AppTheme.displayLarge.copyWith(
-                      fontSize: 30,
-                      height: 1.1,
-                      shadows: const [
-                        Shadow(color: Colors.black54, blurRadius: 12, offset: Offset(0, 2)),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppTheme.gold,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.diamond_rounded, size: 11, color: AppTheme.background),
+                        const SizedBox(width: 4),
+                        Text(
+                          'PREMIUM',
+                          style: AppTheme.labelSmall.copyWith(color: AppTheme.background, fontSize: 9),
+                        ),
                       ],
                     ),
                   ),
+                  const SizedBox(height: 8),
+                ],
+                Text(
+                  slide.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTheme.displayMedium.copyWith(fontSize: 22),
                 ),
-                const SizedBox(height: 8),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 400),
-                  child: Text(
+                if (slide.subtitle.trim().isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
                     slide.subtitle,
-                    key: ValueKey(slide.subtitle),
-                    maxLines: 2,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: AppTheme.bodyMedium.copyWith(
-                      fontSize: 14,
-                      color: AppTheme.textPrimary.withValues(alpha: 0.88),
+                      fontSize: 13,
+                      color: AppTheme.textPrimary.withValues(alpha: 0.85),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
-          ),
-          // Bottom accent line
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Container(
-              height: 3,
-              decoration: BoxDecoration(
-                gradient: isActive ? AppTheme.primaryGradient : null,
-                color: isActive ? null : AppTheme.white07,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  const _Badge({
-    required this.label,
-    required this.icon,
-    required this.color,
-  });
-
-  final String label;
-  final IconData icon;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: AppTheme.labelSmall.copyWith(color: color, fontSize: 9),
           ),
         ],
       ),
@@ -417,24 +304,19 @@ class _CarouselIndicators extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Row(
         children: [
-          // Slide counter
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
-              color: AppTheme.surfaceElevated,
+              color: AppTheme.surface,
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: AppTheme.white07),
             ),
             child: Text(
               '${current + 1}/$count',
-              style: AppTheme.labelSmall.copyWith(
-                color: AppTheme.cyan,
-                fontSize: 11,
-              ),
+              style: AppTheme.labelSmall.copyWith(color: AppTheme.cyan, fontSize: 10),
             ),
           ),
-          const SizedBox(width: 14),
-          // Animated dots
+          const SizedBox(width: 12),
           Expanded(
             child: Row(
               children: List.generate(count, (i) {
@@ -444,7 +326,7 @@ class _CarouselIndicators extends StatelessWidget {
                     onTap: () => onTap(i),
                     child: Container(
                       margin: EdgeInsets.only(right: i < count - 1 ? 6 : 0),
-                      height: 4,
+                      height: 3.5,
                       child: active
                           ? AnimatedBuilder(
                               animation: progress,
@@ -457,11 +339,7 @@ class _CarouselIndicators extends StatelessWidget {
                                     FractionallySizedBox(
                                       widthFactor: progress.value.clamp(0.01, 1.0),
                                       alignment: Alignment.centerLeft,
-                                      child: Container(
-                                        decoration: const BoxDecoration(
-                                          gradient: AppTheme.primaryGradient,
-                                        ),
-                                      ),
+                                      child: const ColoredBox(color: AppTheme.cyan),
                                     ),
                                   ],
                                 ),

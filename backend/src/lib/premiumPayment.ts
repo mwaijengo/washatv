@@ -109,21 +109,64 @@ async function applyPremiumWindow(
   userId: string,
   planKey: string,
   amount?: number,
+  durationOverride?: { value: number; unit: string },
 ): Promise<Date | null> {
-  const { durationDays } = await resolvePlanDurationDays(client, planKey, amount);
+  let intervalExpr: string;
+  if (durationOverride && Number.isFinite(durationOverride.value) && durationOverride.value > 0) {
+    const safeVal = Math.max(1, Math.min(3650, Math.trunc(durationOverride.value)));
+    const u = durationOverride.unit.toLowerCase();
+    intervalExpr = u === 'hours' ? `${safeVal} hours` : u === 'weeks' ? `${safeVal * 7} days` : `${safeVal} days`;
+  } else {
+    const { durationDays } = await resolvePlanDurationDays(client, planKey, amount);
+    intervalExpr = `${durationDays} days`;
+  }
   const prem = await client.query(
     `UPDATE users SET
        subscription = 'premium',
        premium_until = CASE
          WHEN premium_until IS NOT NULL AND premium_until > now()
-           THEN premium_until + ($2 || ' days')::interval
-         ELSE now() + ($2 || ' days')::interval
+           THEN premium_until + $2::interval
+         ELSE now() + $2::interval
        END
      WHERE id = $1
      RETURNING premium_until`,
-    [userId, String(durationDays)],
+    [userId, intervalExpr],
   );
   return (prem.rows[0] as { premium_until: Date | null } | undefined)?.premium_until ?? null;
+}
+
+function readOfferOverrideFromMeta(meta: Record<string, unknown> | null | undefined): {
+  offerId?: string;
+  durationOverride?: { value: number; unit: string };
+} {
+  if (!meta) return {};
+  const offerId = typeof meta.offer_id === 'string' && meta.offer_id.trim() ? meta.offer_id.trim() : undefined;
+  const val = Number(meta.offer_duration_value ?? 0);
+  const unit = String(meta.offer_duration_unit ?? '').trim().toLowerCase();
+  if (Number.isFinite(val) && val > 0 && ['hours', 'days', 'weeks'].includes(unit)) {
+    return { offerId, durationOverride: { value: val, unit } };
+  }
+  return { offerId };
+}
+
+async function recordPaidOfferClaim(
+  client: PgClient,
+  input: { offerId?: string; deviceId: string; userId: string; orderId: string; grantedUntil: Date | null },
+): Promise<void> {
+  if (!input.offerId) return;
+  const ins = await client.query(
+    `INSERT INTO offer_claims (id, offer_id, user_id, device_id, status, order_id, granted_until, claimed_at)
+     VALUES ($1, $2, $3, $4, 'paid', $5, $6, now())
+     ON CONFLICT (offer_id, device_id) DO NOTHING
+     RETURNING id`,
+    [`CLM-${nanoid(10)}`, input.offerId, input.userId, input.deviceId, input.orderId, input.grantedUntil],
+  );
+  if (ins.rowCount) {
+    await client.query(
+      `UPDATE offers SET claimed_count = claimed_count + 1, updated_at = now() WHERE id = $1`,
+      [input.offerId],
+    );
+  }
 }
 
 /** True when a completed payment never wrote a real premium_until (stuck / legacy rows). */
@@ -228,7 +271,7 @@ export async function grantPremiumFromPayment(pool: DbPool, input: GrantPremiumI
          metadata = COALESCE(transactions.metadata, '{}'::jsonb) || EXCLUDED.metadata,
          updated_at = now()
        WHERE transactions.status IS DISTINCT FROM 'completed'
-       RETURNING user_id, plan_key`,
+       RETURNING user_id, plan_key, metadata`,
       [
         txId,
         userId,
@@ -243,13 +286,26 @@ export async function grantPremiumFromPayment(pool: DbPool, input: GrantPremiumI
     );
 
     if (claimed.rowCount) {
-      const claimedRow = claimed.rows[0] as { user_id: string; plan_key: string | null };
+      const claimedRow = claimed.rows[0] as {
+        user_id: string;
+        plan_key: string | null;
+        metadata?: Record<string, unknown> | null;
+      };
+      const offerMeta = readOfferOverrideFromMeta(claimedRow.metadata ?? input.metadata);
       const until = await applyPremiumWindow(
         client,
         String(claimedRow.user_id),
         planKey || claimedRow.plan_key || '',
         amount,
+        offerMeta.durationOverride,
       );
+      await recordPaidOfferClaim(client, {
+        offerId: offerMeta.offerId,
+        deviceId,
+        userId: String(claimedRow.user_id),
+        orderId: providerRef,
+        grantedUntil: until,
+      });
       await client.query('COMMIT');
       return {
         ok: true,
@@ -262,7 +318,7 @@ export async function grantPremiumFromPayment(pool: DbPool, input: GrantPremiumI
 
     // Already completed — return current premium; repair if grant never landed.
     const existingTx = await client.query(
-      `SELECT status, user_id, plan_key, completed_at, created_at
+      `SELECT status, user_id, plan_key, completed_at, created_at, metadata
        FROM transactions WHERE provider = $1 AND provider_ref = $2 LIMIT 1`,
       [provider, providerRef],
     );
@@ -273,6 +329,7 @@ export async function grantPremiumFromPayment(pool: DbPool, input: GrantPremiumI
           plan_key: string | null;
           completed_at: Date | null;
           created_at: Date;
+          metadata?: Record<string, unknown> | null;
         }
       | undefined;
     if (!row) {
@@ -295,12 +352,21 @@ export async function grantPremiumFromPayment(pool: DbPool, input: GrantPremiumI
       needsPremiumRepair(until) ||
       shouldReapplyCompletedPayment(until, paymentCompletedAt)
     ) {
+      const offerMeta = readOfferOverrideFromMeta(row.metadata ?? input.metadata);
       const repairedUntil = await applyPremiumWindow(
         client,
         row.user_id,
         planKey || row.plan_key || '',
         amount,
+        offerMeta.durationOverride,
       );
+      await recordPaidOfferClaim(client, {
+        offerId: offerMeta.offerId,
+        deviceId,
+        userId: String(row.user_id),
+        orderId: providerRef,
+        grantedUntil: repairedUntil,
+      });
       await client.query('COMMIT');
       return {
         ok: true,

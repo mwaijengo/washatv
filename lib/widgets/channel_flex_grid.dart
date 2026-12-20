@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../models/channel.dart';
-import '../theme/app_theme.dart';
 import 'channel_card.dart';
 
-/// Responsive 2-column flex grid for channel lists (premium sections, etc.).
+/// Responsive 2-column flex grid for channel lists.
 class ChannelFlexGrid extends StatelessWidget {
   const ChannelFlexGrid({
     super.key,
@@ -15,8 +14,8 @@ class ChannelFlexGrid extends StatelessWidget {
     this.startIndex = 0,
     this.variant = ChannelCardVariant.premium,
     this.crossAxisCount = 2,
-    this.crossAxisSpacing = 14,
-    this.mainAxisSpacing = 14,
+    this.crossAxisSpacing = 12,
+    this.mainAxisSpacing = 12,
     this.childAspectRatio = 0.78,
     this.padding = const EdgeInsets.fromLTRB(20, 12, 20, 0),
   });
@@ -68,7 +67,7 @@ class ChannelFlexGrid extends StatelessWidget {
   }
 }
 
-/// Sliver version for [CustomScrollView].
+/// Lazy sliver grid for [CustomScrollView] so long channel lists scroll smoothly.
 class ChannelFlexGridSliver extends StatelessWidget {
   const ChannelFlexGridSliver({
     super.key,
@@ -78,8 +77,8 @@ class ChannelFlexGridSliver extends StatelessWidget {
     this.imageCacheEpoch = 0,
     this.startIndex = 0,
     this.crossAxisCount = 2,
-    this.crossAxisSpacing = 14,
-    this.mainAxisSpacing = 14,
+    this.crossAxisSpacing = 12,
+    this.mainAxisSpacing = 12,
     this.childAspectRatio = 0.78,
     this.premiumSection = false,
     this.variant = ChannelCardVariant.premium,
@@ -103,7 +102,9 @@ class ChannelFlexGridSliver extends StatelessWidget {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
 
-    final grid = SliverGrid(
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      sliver: SliverGrid(
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: crossAxisCount,
           crossAxisSpacing: crossAxisSpacing,
@@ -123,41 +124,6 @@ class ChannelFlexGridSliver extends StatelessWidget {
             );
           },
           childCount: channels.length,
-        ),
-      );
-
-    if (!premiumSection) {
-      return SliverPadding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-        sliver: grid,
-      );
-    }
-
-    return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      sliver: SliverToBoxAdapter(
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                AppTheme.gold.withValues(alpha: 0.07),
-                AppTheme.orange.withValues(alpha: 0.02),
-              ],
-            ),
-            border: Border.all(color: AppTheme.gold.withValues(alpha: 0.14)),
-          ),
-          child: ChannelFlexGrid(
-            channels: channels,
-            onTap: onTap,
-            lockedFor: lockedFor,
-            imageCacheEpoch: imageCacheEpoch,
-            startIndex: startIndex,
-            variant: ChannelCardVariant.premium,
-          ),
         ),
       ),
     );

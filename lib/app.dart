@@ -8,6 +8,7 @@ import 'models/app_update_status.dart';
 import 'models/channel.dart';
 import 'models/hero_slide.dart';
 import 'models/plan.dart';
+import 'models/promo_offer.dart';
 import 'models/viewer_profile.dart';
 import 'screens/capture_guard_screen.dart';
 import 'screens/categories_screen.dart';
@@ -15,6 +16,8 @@ import 'screens/force_update_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/player_screen.dart';
 import 'screens/profile_screen.dart';
+import 'screens/radio_screen.dart';
+import 'screens/ratiba_screen.dart';
 import 'screens/subscription_screen.dart';
 import 'services/app_identity.dart';
 import 'services/capture_guard.dart';
@@ -22,6 +25,7 @@ import 'services/pricing_catalog.dart';
 import 'services/public_api_service.dart';
 import 'services/push_notification_service.dart';
 import 'services/payment_config.dart';
+import 'services/radio_service.dart';
 import 'services/secure_playback_client.dart';
 import 'services/sonicpesa_payment_service.dart';
 import 'screens/settings_screen.dart';
@@ -35,8 +39,9 @@ import 'widgets/bottom_nav.dart';
 import 'widgets/cinematic_background.dart';
 import 'widgets/no_internet_modal.dart';
 import 'widgets/notification_permission_dialog.dart';
+import 'widgets/offer_popup_modal.dart';
 
-enum AppScreen { home, player, categories, profile, subscription, settings }
+enum AppScreen { home, player, categories, radio, ratiba, profile, subscription, settings }
 
 const _secureChannel = MethodChannel('com.washatv/secure');
 
@@ -117,6 +122,10 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
   String _premiumPlanLabel = '';
   String _premiumAccessSource = 'none';
   int _imageCacheBust = 0;
+  PromoOffer? _activeOffer;
+  bool _offerPopupVisible = false;
+  final Set<String> _dismissedOfferIds = <String>{};
+  PromoOffer? _payingOffer;
 
   int get _effectiveImageCacheEpoch => remoteConfigVersion + _imageCacheBust;
 
@@ -186,6 +195,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     unawaited(_syncViewerProfileFromServer());
     unawaited(_syncPushTopics());
     unawaited(_recoverPendingPayment(silent: true));
+    unawaited(_checkActiveOffer());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || bootLoading || appUpdate.updateRequired) return;
       unawaited(
@@ -561,6 +571,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
         await persistPricingSnapshotFromPlans(nextPlans);
       }
       await _syncViewerProfileFromServer();
+      unawaited(_checkActiveOffer());
     } catch (_) {
       if (!silent && mounted) {
         setState(() {
@@ -700,7 +711,182 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _checkActiveOffer() async {
+    if (bootLoading || _captureBlocked || appUpdate.updateRequired || maintenanceMode) return;
+    if (deviceId.isEmpty) return;
+    final offer = await api.fetchActiveOffer(deviceId);
+    if (!mounted) return;
+    if (offer == null) {
+      if (_offerPopupVisible || _activeOffer != null) {
+        setState(() {
+          _activeOffer = null;
+          _offerPopupVisible = false;
+        });
+      }
+      return;
+    }
+    final alreadyDismissed = _dismissedOfferIds.contains(offer.id);
+    setState(() {
+      _activeOffer = offer;
+      if (!alreadyDismissed && current != AppScreen.player && !paymentOverlayOpen) {
+        _offerPopupVisible = true;
+      }
+    });
+  }
+
+  Future<ClaimOfferResult> _claimFreeOffer(PromoOffer offer) async {
+    final res = await api.claimFreeOffer(
+      offerId: offer.id,
+      deviceId: deviceId,
+      userName: _displayName,
+    );
+    if (res.ok) {
+      _dismissedOfferIds.add(offer.id);
+      if (res.premiumUntil != null) {
+        await storage.setSubscriptionEnd(res.premiumUntil);
+        if (mounted) {
+          setState(() {
+            subEnd = subService.mergeEndDates(subEnd, res.premiumUntil);
+            _premiumPlanLabel = offer.title;
+            _premiumAccessSource = 'admin';
+            _activeOffer = null;
+          });
+          _schedulePremiumExpiryCheck();
+        }
+      }
+      unawaited(_syncViewerProfileFromServer());
+      unawaited(_syncPushTopics());
+    }
+    return res;
+  }
+
+  Future<void> _payDiscountOffer(PromoOffer offer, String phone, String name) async {
+    if (paymentOverlayOpen) return;
+    _dismissedOfferIds.add(offer.id);
+    setState(() {
+      _offerPopupVisible = false;
+      _payingOffer = offer;
+    });
+    await _activateOfferDiscountPayment(offer: offer, phone: phone, name: name);
+  }
+
+  Future<void> _activateOfferDiscountPayment({
+    required PromoOffer offer,
+    required String phone,
+    required String name,
+  }) async {
+    final trimmedName = name.trim();
+    final trimmedPhone = PaymentConfig.normalizeTzLocalPhone(phone) ?? phone.trim();
+    _paymentRetryPhone = trimmedPhone;
+    _paymentRetryName = trimmedName;
+    userName = trimmedName;
+    pendingPhone = trimmedPhone;
+    await storage.setName(trimmedName);
+
+    try {
+      await api.syncViewer(deviceId: deviceId, name: trimmedName, phone: trimmedPhone);
+    } catch (_) {}
+
+    final planKey = (offer.planKey?.isNotEmpty == true) ? offer.planKey! : selectedPlan.id;
+
+    if (api.isLocalDevelopment) {
+      setState(() {
+        paymentOverlayOpen = true;
+        paymentPhase = SonicpesaPaymentPhase.initiating;
+        paymentError = null;
+        paymentStatusLine = PaymentConfig.paymentPromptSw;
+        subscriptionPaymentSuccess = false;
+      });
+      try {
+        await Future.delayed(const Duration(milliseconds: 800));
+        await api.recordCompletedTransaction(
+          deviceId: deviceId,
+          userName: trimmedName,
+          phone: trimmedPhone,
+          amount: offer.offerPrice,
+          method: 'Mobile Money',
+          planKey: planKey,
+          offerId: offer.id,
+        );
+        final unlocked = await _applyPremiumUnlock();
+        if (!unlocked) {
+          throw SonicpesaPaymentException('Malipo yamepokelewa lakini ofa haijaanzishwa.');
+        }
+        await _syncViewerProfileFromServer();
+        await _finalizePaymentSuccess();
+        if (mounted) setState(() { _payingOffer = null; _activeOffer = null; });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          paymentPhase = SonicpesaPaymentPhase.failed;
+          paymentError = e.toString();
+        });
+      }
+      return;
+    }
+
+    setState(() {
+      paymentOverlayOpen = true;
+      paymentPhase = SonicpesaPaymentPhase.initiating;
+      paymentError = null;
+      paymentStatusLine = PaymentConfig.paymentPromptFor(trimmedPhone);
+      subscriptionPaymentSuccess = false;
+      _paymentAllowNewCharge = false;
+    });
+
+    try {
+      final init = await sonicPay.initiate(
+        deviceId: deviceId,
+        userName: trimmedName,
+        phone: trimmedPhone,
+        planKey: planKey,
+        offerId: offer.id,
+        forceNew: true,
+      );
+      await storage.savePendingPayment(
+        orderId: init.orderId,
+        phone: trimmedPhone,
+        name: trimmedName,
+        planKey: planKey,
+      );
+      if (!mounted) return;
+      if (init.completed) {
+        final unlocked = await _applyPremiumUnlock(statusUntil: init.premiumUntil);
+        if (unlocked) {
+          await _syncViewerProfileFromServer();
+          await _finalizePaymentSuccess();
+          if (mounted) setState(() { _payingOffer = null; _activeOffer = null; });
+          return;
+        }
+      }
+      setState(() {
+        paymentOrderId = init.orderId;
+        paymentPhase = SonicpesaPaymentPhase.waitingOnPhone;
+        paymentStatusLine = init.message.isNotEmpty
+            ? init.message
+            : PaymentConfig.paymentPromptFor(trimmedPhone);
+      });
+      await _pollUntilDone(orderId: init.orderId, phone: trimmedPhone, name: trimmedName);
+      if (mounted) setState(() { _payingOffer = null; _activeOffer = null; });
+    } on SonicpesaPaymentException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        paymentPhase = SonicpesaPaymentPhase.failed;
+        paymentError = e.message;
+        _paymentAllowNewCharge = e.retrySafe;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        paymentPhase = SonicpesaPaymentPhase.failed;
+        paymentError = 'Hitilafu ya mtandao. Jaribu tena.';
+        _paymentAllowNewCharge = false;
+      });
+    }
+  }
+
   Future<void> activateSubscription(String phone, String name) async {
+    _payingOffer = null;
     // A payment is already in flight (overlay/poll loop) — ignore re-entrant taps so we
     // never fire two SonicPesa orders for the same phone number back to back.
     if (paymentOverlayOpen) return;
@@ -1399,21 +1585,105 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
                           ),
                         ),
                         if (current != AppScreen.player)
-                          BottomNav(
-                            current: current,
-                            onTap: switchScreen,
+                          ListenableBuilder(
+                            listenable: RadioAudioService.instance,
+                            builder: (context, _) => BottomNav(
+                              current: current,
+                              radioPlaying: RadioAudioService.instance.isPlaying,
+                              onTap: switchScreen,
+                            ),
                           ),
                       ],
                     ),
                   ),
+                  if (!_offerPopupVisible &&
+                      _activeOffer != null &&
+                      _activeOffer!.isActive &&
+                      current == AppScreen.home &&
+                      !paymentOverlayOpen)
+                    Positioned(
+                      right: 14,
+                      bottom: 86,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: () => setState(() => _offerPopupVisible = true),
+                          borderRadius: BorderRadius.circular(24),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: _activeOffer!.isFree
+                                    ? const [AppTheme.emerald, Color(0xFF059669)]
+                                    : const [AppTheme.gold, Color(0xFFD97706)],
+                              ),
+                              borderRadius: BorderRadius.circular(24),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: (_activeOffer!.isFree
+                                          ? AppTheme.emerald
+                                          : AppTheme.gold)
+                                      .withValues(alpha: 0.4),
+                                  blurRadius: 16,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _activeOffer!.isFree
+                                      ? Icons.card_giftcard_rounded
+                                      : Icons.local_offer_rounded,
+                                  color: AppTheme.background,
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 6),
+                                const Text(
+                                  'Ofa Maalum',
+                                  style: TextStyle(
+                                    color: AppTheme.background,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_offerPopupVisible &&
+                      _activeOffer != null &&
+                      current != AppScreen.player &&
+                      !paymentOverlayOpen)
+                    OfferPopupModal(
+                      offer: _activeOffer!,
+                      initialName: _displayName,
+                      onClaimFree: _claimFreeOffer,
+                      onPayDiscount: _payDiscountOffer,
+                      onClose: () {
+                        if (_activeOffer != null) {
+                          _dismissedOfferIds.add(_activeOffer!.id);
+                        }
+                        setState(() => _offerPopupVisible = false);
+                      },
+                    ),
                   if (paymentOverlayOpen)
                     SubscriptionScreen.buildSonicpesaPaymentOverlay(
                       phase: paymentPhase,
-                      planLabel: selectedPlan.name,
-                      amountLabel: selectedPlan.price,
+                      planLabel: _payingOffer?.title ?? selectedPlan.name,
+                      amountLabel: _payingOffer?.formattedOfferPrice ?? selectedPlan.price,
                       statusLine: paymentStatusLine,
                       errorMessage: paymentError,
-                      onCancel: _cancelPaymentOverlay,
+                      onCancel: () {
+                        _payingOffer = null;
+                        _cancelPaymentOverlay();
+                      },
                       onRetry: paymentPhase == SonicpesaPaymentPhase.failed ? () => unawaited(_retryPayment()) : null,
                       onContinue: paymentPhase == SonicpesaPaymentPhase.success ? _dismissPaymentOverlayToStatus : null,
                       allowNewCharge: _paymentAllowNewCharge,
@@ -1598,6 +1868,19 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
           onOpenPlayer: _openPlayer,
           onOpenSubscription: () => switchScreen(AppScreen.subscription),
         );
+      case AppScreen.radio:
+        return RadioScreen(
+          apiBaseUrl: api.baseUrl,
+          premium: premium,
+          displayName: _displayName,
+        );
+      case AppScreen.ratiba:
+        return RatibaScreen(
+          apiBaseUrl: api.baseUrl,
+          premium: premium,
+          displayName: _displayName,
+          onWatchSportsChannels: () => switchScreen(AppScreen.categories),
+        );
       case AppScreen.profile:
         return ProfileScreen(
           premium: premium,
@@ -1608,6 +1891,11 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
           accessSource: _premiumAccessSource,
           supportWhatsapp: supportWhatsapp,
           onOpenSubscription: () => switchScreen(AppScreen.subscription),
+          settingsBusy: syncRefreshing,
+          onSaveAndRefreshSettings: (_) => _fullAppRefresh(),
+          onUpdateData: (_) => _fullAppRefresh(),
+          onClearCaches: _clearAppCaches,
+          onCheckPayment: _checkPaymentFromSettings,
         );
       case AppScreen.subscription:
         if (!subscriptionEnabled) {
@@ -1710,19 +1998,13 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 72,
-                height: 72,
+                width: 68,
+                height: 68,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(20),
-                  gradient: AppTheme.primaryGradient,
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppTheme.cyan.withValues(alpha: 0.35),
-                      blurRadius: 28,
-                    ),
-                  ],
+                  borderRadius: BorderRadius.circular(18),
+                  color: AppTheme.cyan,
                 ),
-                child: const Icon(Icons.play_arrow_rounded, color: AppTheme.background, size: 36),
+                child: const Icon(Icons.play_arrow_rounded, color: AppTheme.background, size: 34),
               ),
               const SizedBox(height: 28),
               Text('WASHA TV', style: AppTheme.displayLarge.copyWith(fontSize: 28)),
@@ -1790,6 +2072,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       }
       return;
     }
+    unawaited(RadioAudioService.instance.stop());
     if (current != AppScreen.player) {
       _returnScreen = current;
     }

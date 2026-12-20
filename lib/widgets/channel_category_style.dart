@@ -21,39 +21,39 @@ class ChannelCategoryStyle {
   static const _default = ChannelCategoryStyle(
     icon: Icons.live_tv_rounded,
     color: AppTheme.cyan,
-    gradient: [Color(0xFF00D4FF), Color(0xFF00E5C7)],
+    gradient: [AppTheme.cyan, AppTheme.cyan],
   );
 
   static const _styles = <String, ChannelCategoryStyle>{
     'Sports': ChannelCategoryStyle(
       icon: Icons.sports_soccer_rounded,
-      color: Color(0xFF34D399),
-      gradient: [Color(0xFF34D399), Color(0xFF10B981)],
+      color: AppTheme.cyan,
+      gradient: [AppTheme.cyan, AppTheme.cyan],
     ),
     'Movies': ChannelCategoryStyle(
       icon: Icons.movie_rounded,
-      color: Color(0xFF7B61FF),
-      gradient: [Color(0xFF7B61FF), Color(0xFFA855F7)],
+      color: AppTheme.cyan,
+      gradient: [AppTheme.cyan, AppTheme.cyan],
     ),
     'News': ChannelCategoryStyle(
       icon: Icons.newspaper_rounded,
-      color: Color(0xFF38BDF8),
-      gradient: [Color(0xFF38BDF8), Color(0xFF0EA5E9)],
+      color: AppTheme.cyan,
+      gradient: [AppTheme.cyan, AppTheme.cyan],
     ),
     'Trending': ChannelCategoryStyle(
       icon: Icons.local_fire_department_rounded,
-      color: Color(0xFFFF6B35),
-      gradient: [Color(0xFFFF6B35), Color(0xFFFFB020)],
+      color: AppTheme.cyan,
+      gradient: [AppTheme.cyan, AppTheme.cyan],
     ),
     'Kids': ChannelCategoryStyle(
       icon: Icons.child_care_rounded,
-      color: Color(0xFFF472B6),
-      gradient: [Color(0xFFF472B6), Color(0xFFEC4899)],
+      color: AppTheme.cyan,
+      gradient: [AppTheme.cyan, AppTheme.cyan],
     ),
     'Wildlife': ChannelCategoryStyle(
       icon: Icons.pets_rounded,
-      color: Color(0xFFFBBF24),
-      gradient: [Color(0xFFFBBF24), Color(0xFFF59E0B)],
+      color: AppTheme.cyan,
+      gradient: [AppTheme.cyan, AppTheme.cyan],
     ),
   };
 }

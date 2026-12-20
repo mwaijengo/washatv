@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 
 import '../models/channel.dart';
 import '../theme/app_theme.dart';
 import 'channel_card.dart';
 
-/// Horizontal Netflix-style channel row with snap scrolling.
+/// Smooth horizontal channel row.
 class ChannelRow extends StatelessWidget {
   const ChannelRow({
     super.key,
@@ -14,7 +13,7 @@ class ChannelRow extends StatelessWidget {
     required this.lockedFor,
     this.imageCacheEpoch = 0,
     this.startIndex = 0,
-    this.height = 236,
+    this.height = 224,
   });
 
   final List<Channel> channels;
@@ -43,7 +42,7 @@ class ChannelRow extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
         itemCount: channels.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 14),
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (_, i) {
           final channel = channels[i];
           return ChannelCard(
@@ -56,9 +55,6 @@ class ChannelRow extends StatelessWidget {
           );
         },
       ),
-    )
-        .animate()
-        .fadeIn(duration: 400.ms)
-        .slideX(begin: 0.03, end: 0, duration: 400.ms, curve: Curves.easeOutCubic);
+    );
   }
 }

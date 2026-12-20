@@ -19,6 +19,7 @@ class SettingsScreen extends StatefulWidget {
     required this.onCheckPayment,
     this.busy = false,
     this.statusMessage,
+    this.embedded = false,
   });
 
   final bool premium;
@@ -28,6 +29,8 @@ class SettingsScreen extends StatefulWidget {
   final Future<String> Function() onCheckPayment;
   final bool busy;
   final String? statusMessage;
+  /// When true, renders as a non-scrollable Column inside Akaunti tab without duplicating WashaAppBar.
+  final bool embedded;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -92,23 +95,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return ListenableBuilder(
       listenable: _settings,
       builder: (context, _) {
+        if (widget.embedded) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SectionHeader(
+                title: 'Mipangilio',
+                subtitle: 'Player, mwonekano na programu',
+                icon: Icons.tune_rounded,
+              ),
+              const SizedBox(height: 14),
+              _playerSection(),
+              const SizedBox(height: 12),
+              _displaySection(),
+              const SizedBox(height: 12),
+              _saveSection(),
+              const SizedBox(height: 12),
+              _appSection(),
+              if (_actionMessage != null || widget.statusMessage != null) ...[
+                const SizedBox(height: 12),
+                _statusBanner(),
+              ],
+              const SizedBox(height: 18),
+              _exitButton(),
+            ],
+          );
+        }
         return CustomScrollView(
           physics: const BouncingScrollPhysics(),
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
               sliver: SliverToBoxAdapter(
                 child: WashaAppBar(showAvatar: false, premium: widget.premium),
               ),
             ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+            const SliverPadding(
+              padding: EdgeInsets.fromLTRB(20, 18, 20, 0),
               sliver: SliverToBoxAdapter(
                 child: SectionHeader(
                   title: 'Mipangilio',
                   subtitle: 'Player, mwonekano na programu',
                   icon: Icons.tune_rounded,
-                  accentColor: AppTheme.violet,
                 ),
               ),
             ),
@@ -303,7 +331,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               label: 'Clear caches',
               subtitle: 'Futa cache ya picha na data iliyohifadhiwa',
               loading: _clearingCaches,
-              accent: AppTheme.violet,
               onTap: () async {
                 if (_clearingCaches) return;
                 setState(() {
@@ -471,20 +498,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
             return GestureDetector(
               onTap: () => onChanged(opt),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
+                duration: const Duration(milliseconds: 160),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(10),
-                  gradient: active ? AppTheme.primaryGradient : null,
-                  color: active ? null : AppTheme.surfaceElevated,
+                  color: active ? AppTheme.cyan : AppTheme.surfaceElevated,
                   border: Border.all(
-                    color: active ? AppTheme.cyan.withValues(alpha: 0.5) : AppTheme.white10,
+                    color: active ? AppTheme.cyan : AppTheme.white10,
                   ),
                 ),
                 child: Text(
                   labelFor(opt),
                   style: AppTheme.labelSmall.copyWith(
-                    fontSize: 10,
+                    fontSize: 10.5,
                     color: active ? AppTheme.background : AppTheme.textSecondary,
                   ),
                 ),
@@ -531,16 +557,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Color accent = AppTheme.cyan,
   }) {
     return Material(
-      color: Colors.transparent,
+      color: AppTheme.surfaceElevated,
+      borderRadius: BorderRadius.circular(14),
       child: InkWell(
         onTap: loading ? null : onTap,
         borderRadius: BorderRadius.circular(14),
         child: Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: accent.withValues(alpha: 0.08),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: accent.withValues(alpha: 0.2)),
+            border: Border.all(color: AppTheme.white07),
           ),
           child: Row(
             children: [
@@ -548,15 +574,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.15),
+                  color: AppTheme.surface,
                   borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.white07),
                 ),
                 child: loading
                     ? Padding(
                         padding: const EdgeInsets.all(10),
                         child: CircularProgressIndicator(strokeWidth: 2, color: accent),
                       )
-                    : Icon(icon, color: accent, size: 22),
+                    : Icon(icon, color: accent, size: 20),
               ),
               const SizedBox(width: 12),
               Expanded(

@@ -22,6 +22,7 @@ class SonicpesaPaymentService {
     required String userName,
     required String phone,
     required String planKey,
+    String? offerId,
     bool forceNew = false,
   }) async {
     await AppIdentity.ensureLoaded();
@@ -39,6 +40,7 @@ class SonicpesaPaymentService {
             'user_name': userName,
             'phone': localPhone,
             'plan_key': planKey,
+            if (offerId != null && offerId.trim().isNotEmpty) 'offer_id': offerId.trim(),
             if (forceNew) 'force_new': true,
             ...AppIdentity.bodyFields(),
           }),

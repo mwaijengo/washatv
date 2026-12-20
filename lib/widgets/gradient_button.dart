@@ -31,15 +31,9 @@ class GradientButton extends StatefulWidget {
 class _GradientButtonState extends State<GradientButton> {
   bool _pressed = false;
 
-  LinearGradient get _gradient => switch (widget.style) {
-        GradientButtonStyle.premium => AppTheme.premiumGradient,
-        GradientButtonStyle.accent => AppTheme.accentGradient,
-        GradientButtonStyle.primary => AppTheme.primaryGradient,
-      };
-
-  Color get _shadowColor => switch (widget.style) {
+  Color get _bgColor => switch (widget.style) {
         GradientButtonStyle.premium => AppTheme.gold,
-        GradientButtonStyle.accent => AppTheme.violet,
+        GradientButtonStyle.accent => AppTheme.cyan,
         GradientButtonStyle.primary => AppTheme.cyan,
       };
 
@@ -47,25 +41,14 @@ class _GradientButtonState extends State<GradientButton> {
   Widget build(BuildContext context) {
     final enabled = widget.onPressed != null && !widget.loading;
     return AnimatedScale(
-      scale: _pressed ? 0.97 : 1.0,
-      duration: const Duration(milliseconds: 120),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+      scale: _pressed ? 0.98 : 1.0,
+      duration: const Duration(milliseconds: 100),
+      child: Container(
         height: widget.height,
         width: widget.expanded ? double.infinity : null,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(14),
-          gradient: enabled ? _gradient : null,
-          color: enabled ? null : AppTheme.surfaceElevated,
-          boxShadow: enabled
-              ? [
-                  BoxShadow(
-                    color: _shadowColor.withValues(alpha: 0.35),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
-                  ),
-                ]
-              : null,
+          color: enabled ? _bgColor : AppTheme.surfaceElevated,
         ),
         child: Material(
           color: Colors.transparent,
@@ -76,7 +59,7 @@ class _GradientButtonState extends State<GradientButton> {
             onTapUp: (_) => setState(() => _pressed = false),
             onTapCancel: () => setState(() => _pressed = false),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 mainAxisSize: widget.expanded ? MainAxisSize.max : MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -91,15 +74,24 @@ class _GradientButtonState extends State<GradientButton> {
                       ),
                     )
                   else if (widget.icon != null) ...[
-                    Icon(widget.icon, size: 20, color: AppTheme.background),
+                    Icon(
+                      widget.icon,
+                      size: 20,
+                      color: enabled ? AppTheme.background : AppTheme.textMuted,
+                    ),
                     const SizedBox(width: 8),
                   ],
-                  Text(
-                    widget.label,
-                    style: AppTheme.titleMedium.copyWith(
-                      color: enabled ? AppTheme.background : AppTheme.textMuted,
-                      fontSize: 14,
-                      letterSpacing: 0.3,
+                  Flexible(
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.titleMedium.copyWith(
+                        color: enabled ? AppTheme.background : AppTheme.textMuted,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.2,
+                      ),
                     ),
                   ),
                 ],

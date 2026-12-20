@@ -10,6 +10,7 @@ import '../models/app_update_status.dart';
 import '../models/channel.dart';
 import '../models/hero_slide.dart';
 import '../models/plan.dart';
+import '../models/promo_offer.dart';
 import '../models/viewer_profile.dart';
 import 'app_identity.dart';
 import 'payment_config.dart';
@@ -683,6 +684,7 @@ class PublicApiService {
     required double amount,
     required String method,
     required String planKey,
+    String? offerId,
   }) async {
     final uri = Uri.parse('$baseUrl/api/v1/public/transactions/complete');
     final providerRef = 'APP-${DateTime.now().millisecondsSinceEpoch}';
@@ -697,6 +699,7 @@ class PublicApiService {
             'amount': amount,
             'method': method,
             'plan_key': planKey,
+            if (offerId != null && offerId.trim().isNotEmpty) 'offer_id': offerId.trim(),
             'provider': 'mobile',
             'provider_ref': providerRef,
           }),
@@ -708,6 +711,78 @@ class PublicApiService {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('Transaction save failed: ${res.statusCode}');
     }
+  }
+
+  /// Fetches the highest-priority active published offer not yet claimed by [deviceId].
+  Future<PromoOffer?> fetchActiveOffer(String deviceId) async {
+    final id = deviceId.trim();
+    if (id.isEmpty) return null;
+    final uri = Uri.parse('$baseUrl/api/v1/public/offers/active').replace(
+      queryParameters: {
+        'device_id': id,
+        '_': '${DateTime.now().millisecondsSinceEpoch}',
+      },
+    );
+    try {
+      final res = await http
+          .get(uri, headers: _publicGetHeaders)
+          .timeout(const Duration(seconds: 12));
+      if (res.statusCode != 200) return null;
+      final map = jsonDecode(res.body) as Map<String, dynamic>;
+      final raw = map['activeOffer'];
+      if (raw is! Map) return null;
+      final offer = PromoOffer.fromJson(raw.cast<String, dynamic>());
+      return offer.id.isNotEmpty && offer.isActive ? offer : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Claims a free-watching offer atomically on the server and unlocks premium access.
+  Future<ClaimOfferResult> claimFreeOffer({
+    required String offerId,
+    required String deviceId,
+    String? userName,
+  }) async {
+    final uri = Uri.parse(
+      '$baseUrl/api/v1/public/offers/${Uri.encodeComponent(offerId)}/claim',
+    );
+    final res = await http
+        .post(
+          uri,
+          headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
+          body: jsonEncode({
+            'device_id': deviceId,
+            if (userName != null && userName.trim().isNotEmpty) 'user_name': userName.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+
+    Map<String, dynamic> map = const {};
+    try {
+      map = jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (_) {}
+
+    if (res.statusCode >= 200 && res.statusCode < 300 && map['ok'] == true) {
+      final ms = (map['premiumUntilMs'] as num?)?.toInt();
+      final until = ms != null && ms > 0
+          ? DateTime.fromMillisecondsSinceEpoch(ms)
+          : DateTime.tryParse((map['premium_until'] ?? '').toString());
+      return ClaimOfferResult(
+        ok: true,
+        message: (map['message'] as String?)?.trim().isNotEmpty == true
+            ? (map['message'] as String).trim()
+            : 'Hongera! Ofa imewashwa — channel zote zimefunguliwa!',
+        premiumUntil: until,
+      );
+    }
+
+    return ClaimOfferResult(
+      ok: false,
+      message: (map['error'] as String?)?.trim().isNotEmpty == true
+          ? (map['error'] as String).trim()
+          : 'Imeshindikana kuchukua ofa. Jaribu tena.',
+    );
   }
 
   int _channelNumericId(Object? value) {

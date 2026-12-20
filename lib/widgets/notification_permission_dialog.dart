@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/push_notification_service.dart';
+import '../theme/app_theme.dart';
 
 /// Same flow as Supasoka — ask once until OS notification permission is granted.
 Future<void> maybeShowWashaNotificationPermissionDialog(
@@ -20,13 +21,9 @@ Future<void> maybeShowWashaNotificationPermissionDialog(
         constraints: const BoxConstraints(maxWidth: 390),
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFF0E172A), Color(0xFF0A1120)],
-          ),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+          borderRadius: BorderRadius.circular(20),
+          color: AppTheme.surface,
+          border: Border.all(color: AppTheme.white10),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,

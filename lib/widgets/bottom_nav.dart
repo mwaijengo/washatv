@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 
 import '../app.dart';
 import '../theme/app_theme.dart';
@@ -9,65 +8,48 @@ class BottomNav extends StatelessWidget {
     super.key,
     required this.current,
     required this.onTap,
+    this.radioPlaying = false,
   });
 
   final AppScreen current;
   final ValueChanged<AppScreen> onTap;
+  final bool radioPlaying;
 
   static const _items = [
     (Icons.home_rounded, 'Nyumbani', AppScreen.home),
     (Icons.grid_view_rounded, 'Aina', AppScreen.categories),
+    (Icons.radio_rounded, 'Radio', AppScreen.radio),
+    (Icons.sports_soccer_rounded, 'Ratiba', AppScreen.ratiba),
     (Icons.diamond_rounded, 'Premium', AppScreen.subscription),
     (Icons.person_rounded, 'Akaunti', AppScreen.profile),
-    (Icons.settings_rounded, 'Mipangilio', AppScreen.settings),
   ];
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(28),
-        child: BackdropFilter(
-          filter: AppTheme.blur32,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-            decoration: BoxDecoration(
-              color: AppTheme.navPanel,
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(color: AppTheme.white10),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.4),
-                  blurRadius: 32,
-                  offset: const Offset(0, -4),
-                ),
-                BoxShadow(
-                  color: AppTheme.cyan.withValues(alpha: 0.06),
-                  blurRadius: 24,
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                for (var i = 0; i < _items.length; i++)
-                  _NavItem(
-                    icon: _items[i].$1,
-                    label: _items[i].$2,
-                    screen: _items[i].$3,
-                    active: current == _items[i].$3,
-                    onTap: () => onTap(_items[i].$3),
-                    index: i,
-                  ),
-              ],
-            ),
-          ),
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+        decoration: BoxDecoration(
+          color: AppTheme.navPanel,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: AppTheme.white07),
+        ),
+        child: Row(
+          children: [
+            for (var i = 0; i < _items.length; i++)
+              _NavItem(
+                icon: _items[i].$1,
+                label: _items[i].$2,
+                active: current == _items[i].$3 ||
+                    (current == AppScreen.settings && _items[i].$3 == AppScreen.profile),
+                pulseDot: radioPlaying && _items[i].$3 == AppScreen.radio,
+                onTap: () => onTap(_items[i].$3),
+              ),
+          ],
         ),
       ),
-    )
-        .animate()
-        .fadeIn(duration: 500.ms, delay: 200.ms)
-        .slideY(begin: 0.3, end: 0, duration: 500.ms, curve: Curves.easeOutCubic);
+    );
   }
 }
 
@@ -75,18 +57,16 @@ class _NavItem extends StatelessWidget {
   const _NavItem({
     required this.icon,
     required this.label,
-    required this.screen,
     required this.active,
     required this.onTap,
-    required this.index,
+    this.pulseDot = false,
   });
 
   final IconData icon;
   final String label;
-  final AppScreen screen;
   final bool active;
   final VoidCallback onTap;
-  final int index;
+  final bool pulseDot;
 
   @override
   Widget build(BuildContext context) {
@@ -95,29 +75,42 @@ class _NavItem extends StatelessWidget {
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 320),
+          duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            gradient: active ? AppTheme.primaryGradient : null,
-            boxShadow: active
-                ? [
-                    BoxShadow(
-                      color: AppTheme.cyan.withValues(alpha: 0.35),
-                      blurRadius: 20,
-                      offset: const Offset(0, 6),
-                    ),
-                  ]
-                : null,
+            borderRadius: BorderRadius.circular(15),
+            color: active ? AppTheme.cyan : Colors.transparent,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                icon,
-                size: 20,
-                color: active ? AppTheme.background : AppTheme.textMuted,
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    icon,
+                    size: 19,
+                    color: active ? AppTheme.background : AppTheme.textSecondary,
+                  ),
+                  if (pulseDot)
+                    Positioned(
+                      right: -4,
+                      top: -2,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: active ? AppTheme.background : AppTheme.emerald,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: active ? AppTheme.cyan : AppTheme.navPanel,
+                            width: 1.2,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 3),
               Text(
@@ -125,9 +118,10 @@ class _NavItem extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppTheme.labelSmall.copyWith(
-                  fontSize: 8,
-                  color: active ? AppTheme.background : AppTheme.textMuted,
-                  letterSpacing: 0.2,
+                  fontSize: 8.5,
+                  fontWeight: FontWeight.w700,
+                  color: active ? AppTheme.background : AppTheme.textSecondary,
+                  letterSpacing: 0.0,
                 ),
               ),
             ],

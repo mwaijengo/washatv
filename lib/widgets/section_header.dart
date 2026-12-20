@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 
 import '../theme/app_theme.dart';
 
@@ -32,13 +31,8 @@ class SectionHeader extends StatelessWidget {
             height: 36,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
-              gradient: LinearGradient(
-                colors: [
-                  accentColor.withValues(alpha: 0.25),
-                  accentColor.withValues(alpha: 0.08),
-                ],
-              ),
-              border: Border.all(color: accentColor.withValues(alpha: 0.3)),
+              color: AppTheme.surfaceElevated,
+              border: Border.all(color: AppTheme.white07),
             ),
             child: Icon(icon, size: 18, color: accentColor),
           ),
@@ -58,9 +52,6 @@ class SectionHeader extends StatelessWidget {
         ),
         if (trailing case final Widget t) t,
       ],
-    )
-        .animate(delay: animationDelay)
-        .fadeIn(duration: 400.ms, curve: Curves.easeOut)
-        .slideX(begin: -0.05, end: 0, duration: 400.ms, curve: Curves.easeOutCubic);
+    );
   }
 }

@@ -404,3 +404,127 @@ class AdminSettings {
   String updateMessage =
       'Toleo jipya linahitajika ili kuendelea kutumia app. Pakua kutoka Play Store kisha fungua tena.';
 }
+
+class AdminOffer {
+  AdminOffer({
+    required this.id,
+    required this.title,
+    this.description = '',
+    required this.offerType,
+    this.planKey,
+    required this.originalPrice,
+    required this.offerPrice,
+    required this.durationValue,
+    required this.durationUnit,
+    required this.maxClaims,
+    required this.claimedCount,
+    required this.expiresAt,
+    required this.published,
+    this.createdAt,
+  });
+
+  final String id;
+  String title;
+  String description;
+  /// `free_access` or `price_discount`.
+  String offerType;
+  String? planKey;
+  double originalPrice;
+  double offerPrice;
+  int durationValue;
+  /// `hours`, `days`, or `weeks`.
+  String durationUnit;
+  int maxClaims;
+  int claimedCount;
+  DateTime expiresAt;
+  bool published;
+  final DateTime? createdAt;
+
+  bool get isFree => offerType == 'free_access';
+  bool get isExpired => !expiresAt.isAfter(DateTime.now());
+  bool get isExhausted => maxClaims > 0 && claimedCount >= maxClaims;
+  bool get isLive => published && !isExpired && !isExhausted;
+  int? get remainingClaims =>
+      maxClaims > 0 ? (maxClaims - claimedCount).clamp(0, maxClaims) : null;
+
+  int get discountPercent {
+    if (isFree) return 100;
+    if (originalPrice <= 0 || offerPrice >= originalPrice) return 0;
+    return (((originalPrice - offerPrice) / originalPrice) * 100).round();
+  }
+
+  String get periodLabel {
+    return switch (durationUnit) {
+      'hours' => durationValue == 1 ? 'Saa 1' : 'Masaa $durationValue',
+      'weeks' => durationValue == 1 ? 'Wiki 1' : 'Wiki $durationValue',
+      _ => durationValue == 1 ? 'Siku 1' : 'Siku $durationValue',
+    };
+  }
+
+  factory AdminOffer.fromJson(Map<String, dynamic> j) {
+    DateTime parseDt(Object? raw, {DateTime? fallback}) {
+      if (raw is String && raw.trim().isNotEmpty) {
+        return DateTime.tryParse(raw.trim())?.toLocal() ??
+            fallback ??
+            DateTime.now();
+      }
+      if (raw is num && raw > 0) {
+        return DateTime.fromMillisecondsSinceEpoch(raw.toInt()).toLocal();
+      }
+      return fallback ?? DateTime.now();
+    }
+
+    return AdminOffer(
+      id: (j['id'] ?? '').toString(),
+      title: (j['title'] ?? '').toString(),
+      description: (j['description'] ?? '').toString(),
+      offerType: (j['offer_type'] ?? 'free_access').toString(),
+      planKey: j['plan_key']?.toString(),
+      originalPrice: (j['original_price'] as num?)?.toDouble() ?? 0,
+      offerPrice: (j['offer_price'] as num?)?.toDouble() ?? 0,
+      durationValue: (j['duration_value'] as num?)?.toInt() ?? 1,
+      durationUnit: (j['duration_unit'] ?? 'days').toString(),
+      maxClaims: (j['max_claims'] as num?)?.toInt() ?? 100,
+      claimedCount: (j['claimed_count'] as num?)?.toInt() ?? 0,
+      expiresAt: parseDt(j['expires_at'] ?? j['expires_at_ms']),
+      published: j['published'] == true,
+      createdAt: j['created_at'] != null ? parseDt(j['created_at']) : null,
+    );
+  }
+}
+
+class AdminOfferClaim {
+  const AdminOfferClaim({
+    required this.id,
+    required this.deviceId,
+    required this.userName,
+    required this.phone,
+    required this.status,
+    required this.claimedAt,
+    this.grantedUntil,
+  });
+
+  final String id;
+  final String deviceId;
+  final String userName;
+  final String phone;
+  final String status;
+  final DateTime claimedAt;
+  final DateTime? grantedUntil;
+
+  factory AdminOfferClaim.fromJson(Map<String, dynamic> j) {
+    return AdminOfferClaim(
+      id: (j['id'] ?? '').toString(),
+      deviceId: (j['device_id'] ?? '').toString(),
+      userName: (j['user_name'] ?? 'Viewer').toString(),
+      phone: (j['phone'] ?? '').toString(),
+      status: (j['status'] ?? 'claimed').toString(),
+      claimedAt:
+          DateTime.tryParse((j['claimed_at'] ?? '').toString())?.toLocal() ??
+          DateTime.now(),
+      grantedUntil: DateTime.tryParse(
+        (j['granted_until'] ?? '').toString(),
+      )?.toLocal(),
+    );
+  }
+}

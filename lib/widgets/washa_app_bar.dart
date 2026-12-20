@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 
 import '../theme/app_theme.dart';
 
@@ -23,44 +22,31 @@ class WashaAppBar extends StatelessWidget {
     return Row(
       children: [
         Container(
-          width: 44,
-          height: 44,
+          width: 40,
+          height: 40,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            gradient: AppTheme.primaryGradient,
-            boxShadow: [
-              BoxShadow(
-                color: AppTheme.cyan.withValues(alpha: 0.3),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
-              ),
-            ],
+            borderRadius: BorderRadius.circular(12),
+            color: AppTheme.cyan,
           ),
-          child: const Icon(Icons.play_arrow_rounded, color: AppTheme.background, size: 26),
-        )
-            .animate()
-            .fadeIn(duration: 400.ms)
-            .scale(begin: const Offset(0.8, 0.8), duration: 400.ms, curve: Curves.easeOutBack),
+          child: const Icon(Icons.play_arrow_rounded, color: AppTheme.background, size: 24),
+        ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ShaderMask(
-                shaderCallback: (bounds) => AppTheme.primaryGradient.createShader(bounds),
-                child: Text(
-                  'WASHA TV',
-                  style: AppTheme.displayLarge.copyWith(
-                    fontSize: 26,
-                    color: Colors.white,
-                  ),
+              Text(
+                'WASHA TV',
+                style: AppTheme.displayLarge.copyWith(
+                  fontSize: 22,
+                  color: AppTheme.textPrimary,
                 ),
               ),
               Text(
                 'Stream bora, ubora wa HD',
                 style: AppTheme.labelSmall.copyWith(
                   color: AppTheme.textMuted,
-                  letterSpacing: 0.3,
+                  letterSpacing: 0.2,
                   fontSize: 10,
                 ),
               ),
@@ -69,16 +55,13 @@ class WashaAppBar extends StatelessWidget {
         ),
         if (trailing case final Widget t) t,
         if (showAvatar) ...[
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           _PremiumBadge(premium: premium),
           const SizedBox(width: 8),
           _Avatar(initials: initials),
         ],
       ],
-    )
-        .animate()
-        .fadeIn(duration: 350.ms)
-        .slideY(begin: -0.1, end: 0, duration: 350.ms, curve: Curves.easeOutCubic);
+    );
   }
 
   String _initials(String? name) {
@@ -102,22 +85,13 @@ class _PremiumBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        gradient: premium ? AppTheme.premiumGradient : null,
-        color: premium ? null : AppTheme.surfaceElevated,
+        color: premium ? AppTheme.gold : AppTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: premium ? AppTheme.gold.withValues(alpha: 0.5) : AppTheme.white10,
+          color: premium ? AppTheme.gold : AppTheme.white10,
         ),
-        boxShadow: premium
-            ? [
-                BoxShadow(
-                  color: AppTheme.gold.withValues(alpha: 0.25),
-                  blurRadius: 12,
-                ),
-              ]
-            : null,
       ),
       child: Text(
         premium ? 'PREMIUM' : 'FREE',
@@ -138,29 +112,17 @@ class _Avatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 42,
-      height: 42,
+      width: 38,
+      height: 38,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: AppTheme.accentGradient,
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.violet.withValues(alpha: 0.3),
-            blurRadius: 12,
-          ),
-        ],
+        color: AppTheme.surfaceElevated,
+        border: Border.all(color: AppTheme.cyan, width: 1.5),
       ),
-      padding: const EdgeInsets.all(2),
-      child: Container(
-        decoration: const BoxDecoration(
-          shape: BoxShape.circle,
-          color: AppTheme.surfaceElevated,
-        ),
-        child: Center(
-          child: Text(
-            initials,
-            style: AppTheme.titleMedium.copyWith(fontSize: 14),
-          ),
+      child: Center(
+        child: Text(
+          initials,
+          style: AppTheme.titleMedium.copyWith(fontSize: 13),
         ),
       ),
     );

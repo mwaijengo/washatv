@@ -16,6 +16,7 @@ import 'admin_colors.dart';
 import 'admin_currency.dart';
 import 'admin_data.dart';
 import 'admin_models.dart';
+import 'admin_offers_page.dart';
 import 'admin_prefs_keys.dart';
 import 'admin_ui.dart';
 import 'channel_categories.dart';
@@ -161,6 +162,7 @@ enum AdminPageId {
   slides,
   subscriptions,
   pricing,
+  offers,
   payments,
   notifications,
   analytics,
@@ -1906,6 +1908,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
     AdminPageId.subscriptions: (Icons.workspace_premium_rounded, 'Usajili'),
     AdminPageId.payments: (Icons.account_balance_wallet_rounded, 'Malipo'),
     AdminPageId.pricing: (Icons.sell_rounded, 'Bei za vifurushi'),
+    AdminPageId.offers: (Icons.local_offer_rounded, 'Ofa za watumiaji'),
     AdminPageId.channels: (Icons.live_tv_rounded, 'Chaneli'),
     AdminPageId.slides: (Icons.view_carousel_rounded, 'Mabango'),
     AdminPageId.notifications: (
@@ -2190,6 +2193,7 @@ class _AdminScaffoldState extends State<AdminScaffold>
                 _navRow(AdminPageId.subscriptions),
                 _navRow(AdminPageId.payments),
                 _navRow(AdminPageId.pricing),
+                _navRow(AdminPageId.offers),
                 const AdminNavSection('Maudhui'),
                 _navRow(AdminPageId.channels),
                 _navRow(AdminPageId.slides),
@@ -2529,6 +2533,20 @@ class _AdminScaffoldState extends State<AdminScaffold>
         return const SizedBox.shrink();
       case AdminPageId.pricing:
         return _pagePricing();
+      case AdminPageId.offers:
+        return AdminOffersPage(
+          auth: widget.auth,
+          pricing: _pricing,
+          onToast: (msg, {isError = false, isInfo = false}) => _showToast(
+            msg,
+            isError
+                ? _ToastType.error
+                : isInfo
+                ? _ToastType.info
+                : _ToastType.success,
+          ),
+          onUnauthorized: () => unawaited(_handleAdminUnauthorized()),
+        );
       case AdminPageId.notifications:
         return _pageNotifications();
       case AdminPageId.analytics:
@@ -2815,6 +2833,11 @@ class _AdminScaffoldState extends State<AdminScaffold>
         : 0.0;
     final actions = <(IconData, String, VoidCallback)>[
       (Icons.add_rounded, 'Ongeza chaneli', () => _showChannelEditor()),
+      (
+        Icons.local_offer_rounded,
+        'Unda ofa',
+        () => _navigate(AdminPageId.offers),
+      ),
       (Icons.campaign_rounded, 'Tuma arifa', () => _modalSendNotification()),
       (
         Icons.alarm_rounded,

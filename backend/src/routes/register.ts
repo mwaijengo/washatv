@@ -54,6 +54,8 @@ import { FixedWindowLimiter } from '../lib/rateLimit.js';
 import { clientIp, ipAllowed, ipTag, parseIpAllowList } from '../lib/clientIp.js';
 import { registerPlaybackProxyRoutes } from './playbackProxy.js';
 import { readViewerClaims, registerViewerSecurityRoutes } from './viewerSecurity.js';
+import { registerOfferRoutes, validateActiveOfferForCheckout } from './offers.js';
+import { registerRadioRatibaRoutes } from './radioRatiba.js';
 
 /** Viewer catalog never carries playback secrets; streams come from POST /public/playback. */
 const PUBLIC_CHANNEL_COLUMNS = `id, name, category, premium, live, status, thumbnail,
@@ -286,6 +288,7 @@ export async function registerRoutes(
 
   await registerViewerSecurityRoutes(app, { pool, env });
   await registerPlaybackProxyRoutes(app, { pool, env });
+  registerRadioRatibaRoutes(app);
 
   async function notifyClientsAfterPremiumGrant() {
     try {
@@ -638,6 +641,7 @@ export async function registerRoutes(
       amount?: number;
       method?: string;
       plan_key?: string;
+      offer_id?: string;
       provider?: string;
       provider_ref?: string;
     };
@@ -650,7 +654,24 @@ export async function registerRoutes(
 
     const b = req.body ?? {};
     const deviceId = (b.device_id ?? '').trim();
-    const amount = Number(b.amount ?? 0);
+    let amount = Number(b.amount ?? 0);
+    const offerId = (b.offer_id ?? '').trim();
+    let offerMeta: Record<string, unknown> = {};
+    let resolvedPlanKey = (b.plan_key ?? '').trim();
+
+    if (offerId) {
+      const check = await validateActiveOfferForCheckout(pool, offerId, deviceId);
+      if (!check.ok) return reply.code(check.status).send({ error: check.error });
+      amount = check.offer.offer_price;
+      resolvedPlanKey = check.offer.plan_key || resolvedPlanKey || 'offer';
+      offerMeta = {
+        offer_id: check.offer.id,
+        offer_title: check.offer.title,
+        offer_duration_value: check.offer.duration_value,
+        offer_duration_unit: check.offer.duration_unit,
+      };
+    }
+
     if (!deviceId || amount <= 0) {
       return reply.code(400).send({ error: 'device_id and positive amount are required' });
     }
@@ -658,7 +679,7 @@ export async function registerRoutes(
     const name = (b.user_name ?? '').trim();
     const phone = (b.phone ?? '').trim();
     const method = (b.method ?? 'M-Pesa').trim() || 'M-Pesa';
-    const planKey = (b.plan_key ?? '').trim();
+    const planKey = resolvedPlanKey;
     const provider = (b.provider ?? 'mobile').trim() || 'mobile';
     const providerRef = (b.provider_ref ?? `TX-${Date.now()}-${nanoid(6)}`).trim();
 
@@ -672,7 +693,7 @@ export async function registerRoutes(
         planKey,
         provider,
         providerRef,
-        metadata: { source: 'viewer-app' },
+        metadata: { source: 'viewer-app', ...offerMeta },
       });
       await notifyClientsAfterPremiumGrant();
       return { ok: true, transaction_ref: result.transaction_ref, premium_until: result.premium_until };
@@ -689,6 +710,7 @@ export async function registerRoutes(
       user_name?: string;
       phone?: string;
       plan_key?: string;
+      offer_id?: string;
       buyer_email?: string;
       /** When true, force a brand-new order even if a pending one exists (only after confirmed failure). */
       force_new?: boolean;
@@ -701,14 +723,15 @@ export async function registerRoutes(
     try {
       const b = req.body ?? {};
       const deviceId = (b.device_id ?? '').trim();
-      const planKey = (b.plan_key ?? '').trim();
+      let planKey = (b.plan_key ?? '').trim();
+      const offerId = (b.offer_id ?? '').trim();
       const userName = (b.user_name ?? '').trim() || 'Viewer';
       const phoneRaw = (b.phone ?? '').trim();
       const buyerPhone = normalizeTzPhone(phoneRaw);
       const localPhone = toLocalTzPhone(phoneRaw);
       const forceNew = b.force_new === true;
 
-      if (!deviceId || !planKey) {
+      if (!deviceId || (!planKey && !offerId)) {
         return reply.code(400).send({ error: 'device_id and plan_key are required' });
       }
       if (!buyerPhone || !localPhone) {
@@ -746,16 +769,34 @@ export async function registerRoutes(
         });
       }
 
-      const planRow = await pool.query(
-        `SELECT plan_key, name, price, duration_days, enabled FROM pricing_plans WHERE plan_key = $1`,
-        [planKey],
-      );
-      if (!planRow.rowCount) return reply.code(404).send({ error: 'plan not found' });
-      const plan = planRow.rows[0] as { price: number; enabled: boolean; name: string };
-      if (!plan.enabled) return reply.code(400).send({ error: 'plan is not available' });
+      let amount = 0;
+      let offerMetadata: Record<string, unknown> = {};
 
-      const amount = Math.round(Number(plan.price));
-      if (amount <= 0) return reply.code(400).send({ error: 'invalid plan price' });
+      if (offerId) {
+        const check = await validateActiveOfferForCheckout(pool, offerId, deviceId);
+        if (!check.ok) {
+          return reply.code(check.status).send({ error: check.error });
+        }
+        amount = check.offer.offer_price;
+        planKey = check.offer.plan_key || planKey || 'offer';
+        offerMetadata = {
+          offer_id: check.offer.id,
+          offer_title: check.offer.title,
+          offer_duration_value: check.offer.duration_value,
+          offer_duration_unit: check.offer.duration_unit,
+        };
+      } else {
+        const planRow = await pool.query(
+          `SELECT plan_key, name, price, duration_days, enabled FROM pricing_plans WHERE plan_key = $1`,
+          [planKey],
+        );
+        if (!planRow.rowCount) return reply.code(404).send({ error: 'plan not found' });
+        const plan = planRow.rows[0] as { price: number; enabled: boolean; name: string };
+        if (!plan.enabled) return reply.code(400).send({ error: 'plan is not available' });
+
+        amount = Math.round(Number(plan.price));
+        if (amount <= 0) return reply.code(400).send({ error: 'invalid plan price' });
+      }
 
       const network = detectTzMobileNetwork(localPhone);
       const payMethod = mobileMoneyMethodLabel(network);
@@ -887,6 +928,7 @@ export async function registerRoutes(
               reference: order.reference,
               initial_status: order.payment_status,
               network,
+              ...offerMetadata,
             },
           }),
         );
@@ -2262,6 +2304,7 @@ export async function registerRoutes(
   // Notification compose, push health and subscription reminders live in adminNotifications.ts.
   registerAdminNotificationRoutes(app, { pool, env, adminPre });
   registerAdminPaymentRoutes(app, { pool, env, adminPre, onPremiumGranted: notifyClientsAfterPremiumGrant });
+  registerOfferRoutes(app, { pool, sse, adminPre });
   registerPartnerPushRoutes(app, { pool, env });
 
   let stopReconciler = () => {};

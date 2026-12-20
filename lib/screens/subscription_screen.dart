@@ -61,12 +61,12 @@ class SubscriptionScreen extends StatefulWidget {
 
     return Positioned.fill(
       child: Container(
-        color: const Color(0xE8000000),
+        color: const Color(0xE60B0F17),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400),
             child: GlassPanel(
-              radius: 28,
+              radius: 24,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(24, 26, 24, 22),
                 child: Column(
@@ -74,26 +74,20 @@ class SubscriptionScreen extends StatefulWidget {
                   children: [
                     if (isSuccess)
                       Container(
-                        width: 72,
-                        height: 72,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF22C55E),
+                        width: 68,
+                        height: 68,
+                        decoration: const BoxDecoration(
+                          color: AppTheme.emerald,
                           shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF22C55E).withValues(alpha: 0.4),
-                              blurRadius: 24,
-                            ),
-                          ],
                         ),
-                        child: const Icon(Icons.check_rounded, color: Colors.white, size: 40),
+                        child: const Icon(Icons.check_rounded, color: AppTheme.background, size: 38),
                       )
                     else if (isFailed)
-                      const Icon(Icons.error_outline_rounded, color: Color(0xFFF87171), size: 52)
+                      const Icon(Icons.error_outline_rounded, color: AppTheme.danger, size: 52)
                     else
                       const SizedBox(
-                        width: 52,
-                        height: 52,
+                        width: 50,
+                        height: 50,
                         child: CircularProgressIndicator(strokeWidth: 3, color: AppTheme.cyan),
                       ),
                     const SizedBox(height: 16),
@@ -154,7 +148,8 @@ class SubscriptionScreen extends StatefulWidget {
                         ),
                         label: Text(retryLabel),
                         style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF2563EB),
+                          backgroundColor: AppTheme.cyan,
+                          foregroundColor: AppTheme.background,
                           minimumSize: const Size(double.infinity, 46),
                         ),
                       ),
@@ -178,11 +173,11 @@ class SubscriptionScreen extends StatefulWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: const Color(0x221E3A8A),
+        color: AppTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0x3393C5FD)),
+        border: Border.all(color: AppTheme.white10),
       ),
-      child: Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFFBFDBFE))),
+      child: Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textPrimary)),
     );
   }
 
@@ -341,10 +336,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
-              gradient: const LinearGradient(
-                colors: [Color(0x221E3A8A), Color(0x223B82F6)],
-              ),
-              border: Border.all(color: const Color(0x3393C5FD)),
+              color: AppTheme.surface,
+              border: Border.all(color: AppTheme.white07),
             ),
             child: const Text(
               'Chagua kifurushi unachoweza kukimudu',
@@ -353,7 +346,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                 fontSize: 12.5,
                 height: 1.35,
                 fontWeight: FontWeight.w700,
-                color: Color(0xFFE0ECFF),
+                color: AppTheme.textPrimary,
                 letterSpacing: 0.2,
               ),
             ),
@@ -383,9 +376,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: AppTheme.glass(
-        radius: BorderRadius.circular(20),
-        color: const Color(0x80111B2C),
-        border: Border.all(color: const Color(0x33FFFFFF)),
+        radius: BorderRadius.circular(18),
+        color: AppTheme.surface,
+        border: Border.all(color: AppTheme.white07),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -394,7 +387,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             children: [
               CircleAvatar(
                 radius: 13,
-                backgroundColor: const Color(0xFF2563EB),
+                backgroundColor: AppTheme.cyan,
+                foregroundColor: AppTheme.background,
                 child: Text('$step', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13)),
               ),
               const SizedBox(width: 10),
@@ -416,18 +410,18 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0x221E3A8A),
+        color: AppTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0x3393C5FD)),
+        border: Border.all(color: AppTheme.white10),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.phone_android_rounded, size: 14, color: Color(0xFF93C5FD)),
+          const Icon(Icons.phone_android_rounded, size: 14, color: AppTheme.cyan),
           const SizedBox(width: 6),
           Text(
             'Mtandao: $label',
-            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFFBFDBFE)),
+            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
           ),
         ],
       ),
@@ -435,61 +429,54 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Widget _payNowButton() {
-    return AnimatedScale(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutBack,
-      scale: 1,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 320),
-        height: 56,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          gradient: AppTheme.primaryGradient,
-          border: Border.all(color: AppTheme.cyan.withValues(alpha: 0.4)),
-          boxShadow: [
-            BoxShadow(
-              color: AppTheme.cyan.withValues(alpha: 0.35),
-              blurRadius: 22,
-              offset: const Offset(0, 9),
-            ),
-          ],
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(18),
-            onTap: _submittingPayment
-                ? null
-                : () async {
-                    setState(() => _submittingPayment = true);
-                    final normalizedPhone = PaymentConfig.normalizeTzLocalPhone(phone.text) ?? phone.text.trim();
-                    try {
-                      await widget.onPay(normalizedPhone, name.text.trim());
-                    } finally {
-                      if (mounted) setState(() => _submittingPayment = false);
-                    }
-                  },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  const Icon(Icons.account_balance_wallet_rounded, color: Colors.white, size: 26),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      _submittingPayment ? 'INAENDELEA…' : 'LIPIA SASA',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1.0,
-                        color: Colors.white,
-                        fontSize: 15,
-                      ),
+    return Container(
+      height: 54,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: _submittingPayment ? AppTheme.surfaceElevated : AppTheme.cyan,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: _submittingPayment
+              ? null
+              : () async {
+                  setState(() => _submittingPayment = true);
+                  final normalizedPhone = PaymentConfig.normalizeTzLocalPhone(phone.text) ?? phone.text.trim();
+                  try {
+                    await widget.onPay(normalizedPhone, name.text.trim());
+                  } finally {
+                    if (mounted) setState(() => _submittingPayment = false);
+                  }
+                },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.account_balance_wallet_rounded,
+                  color: _submittingPayment ? AppTheme.textMuted : AppTheme.background,
+                  size: 24,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    _submittingPayment ? 'INAENDELEA…' : 'LIPIA SASA',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.8,
+                      color: _submittingPayment ? AppTheme.textMuted : AppTheme.background,
+                      fontSize: 15,
                     ),
                   ),
-                  const Icon(Icons.arrow_forward_rounded, color: Colors.white),
-                ],
-              ),
+                ),
+                Icon(
+                  Icons.arrow_forward_rounded,
+                  color: _submittingPayment ? AppTheme.textMuted : AppTheme.background,
+                ),
+              ],
             ),
           ),
         ),
@@ -498,18 +485,22 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Widget _planCard(Plan p) {
+    final selected = widget.selectedPlan.id == p.id;
     return GestureDetector(
       onTap: () {
         setState(() => hasSelectedPlan = true);
         widget.onPlanChange(p);
       },
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 250),
+        duration: const Duration(milliseconds: 180),
         margin: const EdgeInsets.only(bottom: 10),
-        decoration: AppTheme.glass(
-          radius: BorderRadius.circular(20),
-          border: Border.all(width: 2, color: widget.selectedPlan.id == p.id ? AppTheme.cyan : Colors.transparent),
-          color: widget.selectedPlan.id == p.id ? AppTheme.cyan.withValues(alpha: 0.08) : null,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          color: selected ? AppTheme.surfaceElevated : AppTheme.surface,
+          border: Border.all(
+            width: selected ? 1.8 : 1,
+            color: selected ? AppTheme.cyan : AppTheme.white07,
+          ),
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -520,13 +511,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                 height: 42,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
-                  gradient: LinearGradient(
-                    colors: p.id == 'gold'
-                        ? const [Color(0xFFFBBF24), Color(0xFFF97316)]
-                        : p.id == 'platinum'
-                            ? const [Color(0xFFA855F7), Color(0xFF6366F1)]
-                            : const [Color(0xFF38BDF8), Color(0xFF2563EB)],
-                  ),
+                  color: p.id == 'gold' ? AppTheme.gold : AppTheme.cyan,
                 ),
                 child: Icon(
                   p.id == 'gold'
@@ -534,7 +519,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                       : p.id == 'platinum'
                           ? Icons.diamond
                           : Icons.calendar_view_week,
-                  color: Colors.white,
+                  color: AppTheme.background,
                 ),
               ),
               const SizedBox(width: 12),
@@ -585,9 +570,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0x66000000),
+        color: AppTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0x26FFFFFF)),
+        border: Border.all(color: AppTheme.white10),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -710,8 +695,8 @@ class _FunguaZoteAudioGuidePanelState extends State<_FunguaZoteAudioGuidePanel> 
     final hasError = _loadErr != null;
 
     return GlassPanel(
-      radius: 24,
-      color: const Color(0x99101828),
+      radius: 20,
+      color: AppTheme.surface,
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -721,14 +706,14 @@ class _FunguaZoteAudioGuidePanelState extends State<_FunguaZoteAudioGuidePanel> 
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF6366F1).withValues(alpha: 0.22),
+                  color: AppTheme.surfaceElevated,
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: const Color(0x446366F1)),
+                  border: Border.all(color: AppTheme.white10),
                 ),
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.headphones_rounded, size: 14, color: Color(0xFFC7D2FE)),
+                    Icon(Icons.headphones_rounded, size: 14, color: AppTheme.cyan),
                     SizedBox(width: 6),
                     Text(
                       'Mwongozo wa sauti',
@@ -736,7 +721,7 @@ class _FunguaZoteAudioGuidePanelState extends State<_FunguaZoteAudioGuidePanel> 
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.3,
-                        color: Color(0xFFE0E7FF),
+                        color: AppTheme.textPrimary,
                       ),
                     ),
                   ],
@@ -783,46 +768,28 @@ class _FunguaZoteAudioGuidePanelState extends State<_FunguaZoteAudioGuidePanel> 
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Material(
-                      color: Colors.transparent,
+                      color: (hasError || !_ready) ? AppTheme.surfaceElevated : AppTheme.cyan,
+                      borderRadius: BorderRadius.circular(14),
                       child: InkWell(
                         onTap: hasError || !_ready ? null : _toggle,
                         borderRadius: BorderRadius.circular(14),
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            gradient: LinearGradient(
-                              colors: hasError || !_ready
-                                  ? const [Color(0xFF334155), Color(0xFF475569)]
-                                  : playing
-                                      ? const [Color(0xFF4F46E5), Color(0xFF7C3AED)]
-                                      : const [Color(0xFF2563EB), Color(0xFF6366F1)],
-                            ),
-                            boxShadow: hasError || !_ready
-                                ? null
-                                : [
-                                    BoxShadow(
-                                      color: const Color(0xFF6366F1).withValues(alpha: 0.35),
-                                      blurRadius: 16,
-                                      offset: const Offset(0, 6),
-                                    ),
-                                  ],
-                          ),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Icon(
                                 playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                                color: Colors.white,
+                                color: (hasError || !_ready) ? AppTheme.textMuted : AppTheme.background,
                                 size: 22,
                               ),
                               const SizedBox(width: 8),
                               Text(
                                 playing ? 'Sitisha' : 'Sikiliza',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontWeight: FontWeight.w800,
                                   fontSize: 15,
-                                  color: Colors.white,
+                                  color: (hasError || !_ready) ? AppTheme.textMuted : AppTheme.background,
                                   letterSpacing: 0.2,
                                 ),
                               ),
@@ -845,15 +812,15 @@ class _FunguaZoteAudioGuidePanelState extends State<_FunguaZoteAudioGuidePanel> 
                               .toDouble();
                           return Column(
                             children: [
-                              SliderTheme(
-                                data: SliderTheme.of(context).copyWith(
-                                  trackHeight: 4,
-                                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                                  overlayShape: SliderComponentShape.noOverlay,
-                                  activeTrackColor: const Color(0xFF818CF8),
-                                  inactiveTrackColor: const Color(0xFF334155),
-                                  thumbColor: Colors.white,
-                                ),
+                                SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 4,
+                                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                                    overlayShape: SliderComponentShape.noOverlay,
+                                    activeTrackColor: AppTheme.cyan,
+                                    inactiveTrackColor: AppTheme.white10,
+                                    thumbColor: AppTheme.textPrimary,
+                                  ),
                                 child: Slider(
                                   value: positionMs,
                                   max: maxSlider,
@@ -924,34 +891,20 @@ class _PlayOrb extends StatelessWidget {
         onTap: enabled ? onTap : null,
         customBorder: const CircleBorder(),
         child: Container(
-          width: 56,
-          height: 56,
+          width: 54,
+          height: 54,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: enabled
-                  ? const [Color(0xFF312E81), Color(0xFF1E1B4B)]
-                  : const [Color(0xFF334155), Color(0xFF1E293B)],
-            ),
+            color: AppTheme.surfaceElevated,
             border: Border.all(
-              color: enabled ? const Color(0xFF6366F1).withValues(alpha: 0.55) : const Color(0xFF475569),
+              color: enabled ? AppTheme.cyan : AppTheme.white10,
               width: 1.5,
             ),
-            boxShadow: enabled
-                ? [
-                    BoxShadow(
-                      color: const Color(0xFF6366F1).withValues(alpha: 0.25),
-                      blurRadius: 14,
-                    ),
-                  ]
-                : null,
           ),
           child: Icon(
             playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            color: enabled ? Colors.white : const Color(0xFF64748B),
-            size: 28,
+            color: enabled ? AppTheme.cyan : AppTheme.textMuted,
+            size: 26,
           ),
         ),
       ),
@@ -977,7 +930,7 @@ class _AudioWaveBars extends StatelessWidget {
             height: active ? heights[i] : 6,
             margin: EdgeInsets.only(left: i == 0 ? 0 : 3),
             decoration: BoxDecoration(
-              color: active ? const Color(0xFFA5B4FC) : const Color(0xFF475569),
+              color: active ? AppTheme.cyan : AppTheme.textMuted,
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -1066,37 +1019,20 @@ class _PremiumAccountStatusPanel extends StatelessWidget {
         Container(
           padding: const EdgeInsets.fromLTRB(18, 20, 18, 18),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF312E81), Color(0xFF1E1B4B), Color(0xFF0F172A)],
-            ),
-            border: Border.all(color: const Color(0x44FBBF24)),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFFF59E0B).withValues(alpha: 0.18),
-                blurRadius: 24,
-                offset: const Offset(0, 10),
-              ),
-            ],
+            borderRadius: BorderRadius.circular(20),
+            color: AppTheme.surface,
+            border: Border.all(color: AppTheme.gold.withValues(alpha: 0.4)),
           ),
           child: Column(
             children: [
               Container(
-                width: 72,
-                height: 72,
-                decoration: BoxDecoration(
+                width: 68,
+                height: 68,
+                decoration: const BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: const LinearGradient(colors: [Color(0xFFFBBF24), Color(0xFFF97316)]),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFFF59E0B).withValues(alpha: 0.4),
-                      blurRadius: 20,
-                    ),
-                  ],
+                  color: AppTheme.gold,
                 ),
-                child: const Icon(Icons.workspace_premium_rounded, color: Colors.white, size: 38),
+                child: const Icon(Icons.workspace_premium_rounded, color: AppTheme.background, size: 34),
               ),
               const SizedBox(height: 14),
               Text(
@@ -1125,21 +1061,21 @@ class _PremiumAccountStatusPanel extends StatelessWidget {
           icon: Icons.card_membership_rounded,
           label: 'Mpango',
           value: plan,
-          accent: const Color(0xFF60A5FA),
+          accent: AppTheme.cyan,
         ),
         const SizedBox(height: 10),
         _statusTile(
           icon: Icons.info_outline_rounded,
           label: 'Chanzo',
           value: sourceLabel,
-          accent: const Color(0xFFA78BFA),
+          accent: AppTheme.cyan,
         ),
         const SizedBox(height: 10),
         _statusTile(
           icon: Icons.hourglass_bottom_rounded,
           label: 'Muda uliosalia',
           value: '${diff.inDays} siku · ${diff.inHours % 24} masaa · ${diff.inMinutes % 60} dak',
-          accent: const Color(0xFF34D399),
+          accent: AppTheme.emerald,
         ),
         if (endDate != null) ...[
           const SizedBox(height: 10),
@@ -1151,7 +1087,7 @@ class _PremiumAccountStatusPanel extends StatelessWidget {
               return '${local.day}/${local.month}/${local.year} '
                   '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
             })(),
-            accent: const Color(0xFFFBBF24),
+            accent: AppTheme.gold,
           ),
         ],
         const SizedBox(height: 18),
@@ -1188,9 +1124,9 @@ class _PremiumAccountStatusPanel extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: const Color(0x66111B2C),
+        color: AppTheme.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0x14FFFFFF)),
+        border: Border.all(color: AppTheme.white07),
       ),
       child: Row(
         children: [
@@ -1198,7 +1134,7 @@ class _PremiumAccountStatusPanel extends StatelessWidget {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.18),
+              color: AppTheme.surfaceElevated,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Icon(icon, color: accent, size: 22),
