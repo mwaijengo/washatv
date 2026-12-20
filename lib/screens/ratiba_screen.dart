@@ -34,8 +34,10 @@ class _RatibaScreenState extends State<RatibaScreen>
   late DateTime _selectedDate;
   late final List<DateTime> _dateWindow;
   _RatibaStatusFilter _statusFilter = _RatibaStatusFilter.all;
+  String _selectedRegion = 'all'; // all | tanzania | caf | europe
   String _selectedLeague = 'all';
   List<RatibaMatch> _matches = const [];
+  List<RatibaMatch> _tanzaniaUpcoming = const [];
   final Set<String> _pinnedMatchIds = <String>{};
   bool _loading = true;
   bool _refreshing = false;
@@ -77,14 +79,15 @@ class _RatibaScreenState extends State<RatibaScreen>
       setState(() => _refreshing = true);
     }
     try {
-      final data = await _service.fetchMatches(
+      final bundle = await _service.fetchBundle(
         apiBaseUrl: widget.apiBaseUrl,
         date: _selectedDate,
         forceRefresh: forceRefresh,
       );
       if (!mounted) return;
       setState(() {
-        _matches = data;
+        _matches = bundle.matches;
+        _tanzaniaUpcoming = bundle.tanzaniaUpcoming;
         _loading = false;
         _refreshing = false;
       });
@@ -107,7 +110,18 @@ class _RatibaScreenState extends State<RatibaScreen>
   }
 
   List<RatibaMatch> get _filteredMatches {
-    return _matches.where((m) {
+    // When user picks "Tanzania Ligi" and selected date has no TZ match (e.g. mid-season break),
+    // automatically show the upcoming NBC Premier League fixtures!
+    final baseList = (_selectedRegion == 'tanzania' &&
+            _matches.where((m) => m.region == 'tanzania').isEmpty &&
+            _tanzaniaUpcoming.isNotEmpty)
+        ? _tanzaniaUpcoming
+        : _matches;
+
+    return baseList.where((m) {
+      if (_selectedRegion != 'all' && m.region != _selectedRegion) {
+        return false;
+      }
       if (_selectedLeague != 'all' && m.leagueSlug != _selectedLeague) {
         return false;
       }
@@ -119,6 +133,11 @@ class _RatibaScreenState extends State<RatibaScreen>
       };
     }).toList();
   }
+
+  bool get _showingUpcomingTzFallback =>
+      _selectedRegion == 'tanzania' &&
+      _matches.where((m) => m.region == 'tanzania').isEmpty &&
+      _tanzaniaUpcoming.isNotEmpty;
 
   List<RatibaMatch> get _liveMatches =>
       _matches.where((m) => m.isLive).toList();
@@ -197,10 +216,18 @@ class _RatibaScreenState extends State<RatibaScreen>
             ),
           ),
 
+          // Region Filter Pills (Tanzania Ligi, CAF, Ulaya)
+          SliverPadding(
+            padding: const EdgeInsets.only(top: 10),
+            sliver: SliverToBoxAdapter(
+              child: _regionPills(),
+            ),
+          ),
+
           // League Filter Pills
           if (availableLeagues.length > 1)
             SliverPadding(
-              padding: const EdgeInsets.only(top: 10),
+              padding: const EdgeInsets.only(top: 8),
               sliver: SliverToBoxAdapter(
                 child: _leaguePills(availableLeagues),
               ),
@@ -286,14 +313,43 @@ class _RatibaScreenState extends State<RatibaScreen>
               sliver: SliverList(
                 delegate: SliverChildBuilderDelegate(
                   (context, index) {
-                    final slug = grouped.keys.elementAt(index);
-                    final leagueMatches = grouped[slug]!;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: _leagueSection(leagueMatches),
-                    );
+                    final showTzBanner = _selectedRegion == 'all' &&
+                        _statusFilter != _RatibaStatusFilter.live &&
+                        _statusFilter != _RatibaStatusFilter.finished &&
+                        _matches.where((m) => m.region == 'tanzania').isEmpty &&
+                        _tanzaniaUpcoming.isNotEmpty;
+                    final keys = grouped.keys.toList();
+                    if (index < keys.length) {
+                      final slug = keys[index];
+                      final leagueMatches = grouped[slug]!;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: _leagueSection(
+                          leagueMatches,
+                          showDateUnderTime: _showingUpcomingTzFallback,
+                        ),
+                      );
+                    }
+                    if (showTzBanner) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: _leagueSection(
+                          _tanzaniaUpcoming.take(6).toList(),
+                          titleOverride: 'NBC Premier League · Ratiba Inayokuja (TZ)',
+                          showDateUnderTime: true,
+                        ),
+                      );
+                    }
+                    return const SizedBox.shrink();
                   },
-                  childCount: grouped.length,
+                  childCount: grouped.length +
+                      (_selectedRegion == 'all' &&
+                              _statusFilter != _RatibaStatusFilter.live &&
+                              _statusFilter != _RatibaStatusFilter.finished &&
+                              _matches.where((m) => m.region == 'tanzania').isEmpty &&
+                              _tanzaniaUpcoming.isNotEmpty
+                          ? 1
+                          : 0),
                 ),
               ),
             ),
@@ -544,10 +600,76 @@ class _RatibaScreenState extends State<RatibaScreen>
     );
   }
 
+  Widget _regionPills() {
+    final tzCount = _matches.where((m) => m.region == 'tanzania').length;
+    final cafCount = _matches.where((m) => m.region == 'caf').length;
+    final euCount = _matches.where((m) => m.region == 'europe').length;
+
+    final regions = [
+      ('all', 'Zote', Icons.public_rounded, _matches.length),
+      ('tanzania', 'Tanzania Ligi', Icons.flag_rounded, tzCount > 0 ? tzCount : _tanzaniaUpcoming.length),
+      ('caf', 'CAF Africa', Icons.emoji_events_rounded, cafCount),
+      ('europe', 'Ulaya (Europe)', Icons.sports_soccer_rounded, euCount),
+    ];
+
+    return SizedBox(
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: regions.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, i) {
+          final r = regions[i];
+          final active = _selectedRegion == r.$1;
+          return GestureDetector(
+            onTap: () => setState(() {
+              _selectedRegion = r.$1;
+              _selectedLeague = 'all';
+            }),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+              decoration: BoxDecoration(
+                color: active ? AppTheme.cyan : AppTheme.surface,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: active ? AppTheme.cyan : AppTheme.white07,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    r.$3,
+                    size: 13.5,
+                    color: active ? AppTheme.background : AppTheme.cyan,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    r.$4 > 0 ? '${r.$2} (${r.$4})' : r.$2,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: active ? AppTheme.background : AppTheme.textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _leaguePills(Set<String> availableSlugs) {
     final specs = kRatibaLeagues
-        .where((l) => availableSlugs.contains(l.slug))
+        .where((l) =>
+            availableSlugs.contains(l.slug) &&
+            (_selectedRegion == 'all' || l.region == _selectedRegion))
         .toList();
+    if (specs.length <= 1) return const SizedBox.shrink();
     return SizedBox(
       height: 34,
       child: ListView.separated(
@@ -739,7 +861,11 @@ class _RatibaScreenState extends State<RatibaScreen>
     );
   }
 
-  Widget _leagueSection(List<RatibaMatch> matches) {
+  Widget _leagueSection(
+    List<RatibaMatch> matches, {
+    String? titleOverride,
+    bool showDateUnderTime = false,
+  }) {
     final first = matches.first;
     return Container(
       decoration: BoxDecoration(
@@ -766,7 +892,7 @@ class _RatibaScreenState extends State<RatibaScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        first.leagueName,
+                        titleOverride ?? first.leagueName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppTheme.titleMedium.copyWith(fontSize: 13.5),
@@ -804,14 +930,14 @@ class _RatibaScreenState extends State<RatibaScreen>
           // Matches
           for (var i = 0; i < matches.length; i++) ...[
             if (i > 0) const Divider(height: 1, color: AppTheme.white07),
-            _matchRow(matches[i]),
+            _matchRow(matches[i], showDateUnderTime: showDateUnderTime),
           ],
         ],
       ),
     );
   }
 
-  Widget _matchRow(RatibaMatch m) {
+  Widget _matchRow(RatibaMatch m, {bool showDateUnderTime = false}) {
     final isLive = m.isLive;
     final isPinned = _pinnedMatchIds.contains(m.id);
     final homeWinning = !m.isUpcoming && m.homeTeam.scoreInt > m.awayTeam.scoreInt;
@@ -867,7 +993,7 @@ class _RatibaScreenState extends State<RatibaScreen>
                           color: AppTheme.textMuted,
                         ),
                       )
-                    else
+                    else ...[
                       Text(
                         m.localKickoffTime,
                         textAlign: TextAlign.center,
@@ -877,6 +1003,17 @@ class _RatibaScreenState extends State<RatibaScreen>
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
+                      if (showDateUnderTime && m.localDateShort.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          m.localDateShort,
+                          style: AppTheme.labelSmall.copyWith(
+                            fontSize: 9.5,
+                            color: AppTheme.textMuted,
+                          ),
+                        ),
+                      ],
+                    ],
                   ],
                 ),
               ),

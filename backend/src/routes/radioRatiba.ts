@@ -24,6 +24,7 @@ export interface RatibaMatch {
   leagueName: string;
   leagueLogo: string;
   country: string;
+  region: 'tanzania' | 'caf' | 'europe';
   startTimeIso: string;
   status: 'live' | 'upcoming' | 'finished';
   statusDetail: string;
@@ -456,7 +457,6 @@ async function fetchLiveTanzaniaRadios(): Promise<PublicRadioStation[]> {
 
   const byKey = new Map<string, PublicRadioStation>();
 
-  // 1) Prefer verified live stream URLs from Radio Browser first
   for (let i = 0; i < liveRows.length; i++) {
     const row = liveRows[i];
     const name = String(row.name ?? '').trim();
@@ -484,7 +484,6 @@ async function fetchLiveTanzaniaRadios(): Promise<PublicRadioStation[]> {
     });
   }
 
-  // 2) Add any curated iconic Tanzania stations not already present
   for (const curated of CURATED_TZ_RADIOS) {
     const key = normalizeStationKey(curated.name);
     if (!byKey.has(key)) {
@@ -497,27 +496,209 @@ async function fetchLiveTanzaniaRadios(): Promise<PublicRadioStation[]> {
   return merged;
 }
 
-const RATIBA_LEAGUES: Array<{ slug: string; name: string; country: string; priority: number }> = [
-  { slug: 'uefa.champions', name: 'UEFA Champions League', country: 'Europe', priority: 1 },
-  { slug: 'eng.1', name: 'Premier League', country: 'England', priority: 2 },
-  { slug: 'esp.1', name: 'La Liga', country: 'Spain', priority: 3 },
-  { slug: 'ita.1', name: 'Serie A', country: 'Italy', priority: 4 },
-  { slug: 'ger.1', name: 'Bundesliga', country: 'Germany', priority: 5 },
-  { slug: 'fra.1', name: 'Ligue 1', country: 'France', priority: 6 },
-  { slug: 'uefa.europa', name: 'UEFA Europa League', country: 'Europe', priority: 7 },
-  { slug: 'caf.champions', name: 'CAF Champions League', country: 'Africa', priority: 8 },
-  { slug: 'caf.confed', name: 'CAF Confederation Cup', country: 'Africa', priority: 9 },
-  { slug: 'caf.nations', name: 'AFCON', country: 'Africa', priority: 10 },
-  { slug: 'eng.fa', name: 'FA Cup', country: 'England', priority: 11 },
-  { slug: 'eng.league_cup', name: 'Carabao Cup', country: 'England', priority: 12 },
-  { slug: 'tza.1', name: 'NBC Premier League', country: 'Tanzania', priority: 0 },
-];
+// ── Ratiba (LiveScore primary + Tanzania NBC Premier League + CAF + Europe) ──
 
-const ratibaCache = new Map<string, { fetchedAt: number; matches: RatibaMatch[] }>();
-const RATIBA_CACHE_MS = 45_000;
+const LIVESCORE_IMG_BASE = 'https://lsm-static-prod.livescore.com/medium/';
+const LIVESCORE_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+  Accept: 'application/json',
+};
+
+interface ClassifiedStage {
+  slug: string;
+  leagueName: string;
+  country: string;
+  region: 'tanzania' | 'caf' | 'europe';
+  priority: number;
+}
+
+function classifyLiveScoreStage(ccdRaw: string, snmRaw: string, cnmRaw: string): ClassifiedStage | null {
+  const ccd = ccdRaw.toLowerCase().trim();
+  const snm = snmRaw.trim();
+  const sl = snm.toLowerCase();
+
+  // 1. Tanzania (Ligi Kuu Tanzania Bara / NBC Premier League)
+  if (ccd === 'tanzania') {
+    return {
+      slug: 'tza.1',
+      leagueName: 'NBC Premier League (Tanzania)',
+      country: 'Tanzania',
+      region: 'tanzania',
+      priority: 0,
+    };
+  }
+
+  // 2. CAF (Champions League, Confederation Cup, AFCON, Qualifiers)
+  if (ccd === 'africa' || sl.includes('caf ') || sl.includes('confederation cup') || sl.includes('africa cup')) {
+    if (sl.includes('women')) return null;
+    const isCl = sl.includes('champions');
+    const isConfed = sl.includes('confederation');
+    const isAfcon = sl.includes('africa cup') || sl.includes('afcon');
+    return {
+      slug: isCl ? 'caf.champions' : isConfed ? 'caf.confed' : isAfcon ? 'caf.nations' : 'caf.other',
+      leagueName: snm.startsWith('CAF') || isAfcon ? snm : `CAF ${snm}`,
+      country: 'Africa · CAF',
+      region: 'caf',
+      priority: isCl ? 1 : isConfed ? 2 : 3,
+    };
+  }
+
+  // 3. UEFA European Club Competitions
+  if (ccd === 'champions-league' || (ccd === 'europe' && sl.includes('champions league'))) {
+    if (sl.includes('women') || sl.includes('youth')) return null;
+    return { slug: 'uefa.champions', leagueName: 'UEFA Champions League', country: 'Europe', region: 'europe', priority: 4 };
+  }
+  if (ccd === 'europa-league' || (ccd === 'europe' && sl.includes('europa league'))) {
+    return { slug: 'uefa.europa', leagueName: 'UEFA Europa League', country: 'Europe', region: 'europe', priority: 10 };
+  }
+  if (ccd === 'europa-conference-league' || (ccd === 'europe' && sl.includes('conference league'))) {
+    return { slug: 'uefa.conf', leagueName: 'UEFA Conference League', country: 'Europe', region: 'europe', priority: 11 };
+  }
+
+  // 4. Top European Leagues & Cups
+  if (ccd === 'england') {
+    if (sl === 'premier league') {
+      return { slug: 'eng.1', leagueName: 'Premier League', country: 'England', region: 'europe', priority: 5 };
+    }
+    if (sl === 'fa cup' || sl.startsWith('fa cup:')) {
+      return { slug: 'eng.fa', leagueName: 'FA Cup', country: 'England', region: 'europe', priority: 12 };
+    }
+    if (sl === 'efl cup' || sl.includes('carabao')) {
+      return { slug: 'eng.cup', leagueName: 'Carabao Cup', country: 'England', region: 'europe', priority: 13 };
+    }
+    if (sl === 'championship') {
+      return { slug: 'eng.2', leagueName: 'Championship', country: 'England', region: 'europe', priority: 16 };
+    }
+    return null;
+  }
+
+  if (ccd === 'spain') {
+    if (sl === 'laliga' || sl === 'la liga') {
+      return { slug: 'esp.1', leagueName: 'LaLiga', country: 'Spain', region: 'europe', priority: 6 };
+    }
+    if (sl.includes('copa del rey')) {
+      return { slug: 'esp.cup', leagueName: 'Copa del Rey', country: 'Spain', region: 'europe', priority: 14 };
+    }
+    return null;
+  }
+
+  if (ccd === 'italy') {
+    if (sl === 'serie a') {
+      return { slug: 'ita.1', leagueName: 'Serie A', country: 'Italy', region: 'europe', priority: 7 };
+    }
+    if (sl.includes('coppa italia')) {
+      return { slug: 'ita.cup', leagueName: 'Coppa Italia', country: 'Italy', region: 'europe', priority: 15 };
+    }
+    return null;
+  }
+
+  if (ccd === 'germany') {
+    if (sl === 'bundesliga') {
+      return { slug: 'ger.1', leagueName: 'Bundesliga', country: 'Germany', region: 'europe', priority: 8 };
+    }
+    if (sl.includes('dfb pokal') || sl.includes('dfb-pokal')) {
+      return { slug: 'ger.cup', leagueName: 'DFB-Pokal', country: 'Germany', region: 'europe', priority: 15 };
+    }
+    return null;
+  }
+
+  if (ccd === 'france') {
+    if (sl === 'ligue 1') {
+      return { slug: 'fra.1', leagueName: 'Ligue 1', country: 'France', region: 'europe', priority: 9 };
+    }
+    if (sl.includes('coupe de france')) {
+      return { slug: 'fra.cup', leagueName: 'Coupe de France', country: 'France', region: 'europe', priority: 14 };
+    }
+    return null;
+  }
+
+  if (ccd === 'portugal' && (sl.includes('primeira') || sl === 'liga portugal')) {
+    return { slug: 'por.1', leagueName: 'Liga Portugal', country: 'Portugal', region: 'europe', priority: 17 };
+  }
+  if (ccd === 'netherlands' && sl === 'eredivisie') {
+    return { slug: 'ned.1', leagueName: 'Eredivisie', country: 'Netherlands', region: 'europe', priority: 18 };
+  }
+  if (ccd === 'turkey' && (sl.includes('super lig') || sl.includes('süper lig'))) {
+    return { slug: 'tur.1', leagueName: 'Süper Lig', country: 'Turkey', region: 'europe', priority: 19 };
+  }
+  if (ccd === 'scotland' && sl === 'premiership') {
+    return { slug: 'sco.1', leagueName: 'Scottish Premiership', country: 'Scotland', region: 'europe', priority: 20 };
+  }
+
+  void cnmRaw;
+  return null;
+}
+
+function parseLiveScoreEsdToIso(esdRaw: unknown): string {
+  const s = String(esdRaw ?? '').replace(/\D/g, '');
+  if (s.length < 14) return '';
+  // Esd from /3 endpoint is already in UTC+03:00 (East Africa Time)
+  return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}+03:00`;
+}
+
+function parseLiveScoreStatus(epsRaw: unknown, eprRaw: unknown): 'live' | 'upcoming' | 'finished' {
+  const eps = String(epsRaw ?? '').trim().toUpperCase();
+  const epr = Number(eprRaw ?? 0);
+  if (epr === 1) return 'live';
+  if (epr === 2) return 'finished';
+  if (eps === 'FT' || eps === 'AET' || eps === 'AP' || eps === 'AWD') return 'finished';
+  if (
+    eps === 'HT' ||
+    eps === '1H' ||
+    eps === '2H' ||
+    eps === 'ET' ||
+    eps === 'PEN' ||
+    eps === 'LIVE' ||
+    eps.includes("'")
+  ) {
+    return 'live';
+  }
+  return 'upcoming';
+}
+
+function mapLiveScoreEvent(ev: Record<string, unknown>, stage: ClassifiedStage, leagueBadge: string): RatibaMatch | null {
+  const t1Arr = Array.isArray(ev.T1) ? (ev.T1 as Array<Record<string, unknown>>) : [];
+  const t2Arr = Array.isArray(ev.T2) ? (ev.T2 as Array<Record<string, unknown>>) : [];
+  const t1 = t1Arr[0];
+  const t2 = t2Arr[0];
+  if (!t1 || !t2) return null;
+
+  const eps = String(ev.Eps ?? 'NS').trim();
+  const status = parseLiveScoreStatus(eps, ev.Epr);
+  const img1 = String(t1.Img ?? '').trim();
+  const img2 = String(t2.Img ?? '').trim();
+
+  return {
+    id: String(ev.Eid ?? `${stage.slug}-${t1.ID}-${t2.ID}`),
+    leagueSlug: stage.slug,
+    leagueName: stage.leagueName,
+    leagueLogo: leagueBadge,
+    country: stage.country,
+    region: stage.region,
+    startTimeIso: parseLiveScoreEsdToIso(ev.Esd),
+    status,
+    statusDetail: eps,
+    clock: status === 'live' ? eps : eps === 'NS' ? '' : eps,
+    venue: '',
+    homeTeam: {
+      id: String(t1.ID ?? ''),
+      name: String(t1.Nm ?? 'Home'),
+      shortName: String(t1.Abr ?? t1.Nm ?? 'HOM'),
+      logo: img1 ? (img1.startsWith('http') ? img1 : `${LIVESCORE_IMG_BASE}${img1}`) : '',
+      score: status === 'upcoming' ? '' : String(ev.Tr1 ?? '0'),
+    },
+    awayTeam: {
+      id: String(t2.ID ?? ''),
+      name: String(t2.Nm ?? 'Away'),
+      shortName: String(t2.Abr ?? t2.Nm ?? 'AWY'),
+      logo: img2 ? (img2.startsWith('http') ? img2 : `${LIVESCORE_IMG_BASE}${img2}`) : '',
+      score: status === 'upcoming' ? '' : String(ev.Tr2 ?? '0'),
+    },
+    events: [],
+  };
+}
 
 function formatTodayYmd(): string {
-  // Tanzania East Africa Time (UTC+3)
   const eat = new Date(Date.now() + 3 * 3600_000);
   const y = eat.getUTCFullYear();
   const m = String(eat.getUTCMonth() + 1).padStart(2, '0');
@@ -525,109 +706,76 @@ function formatTodayYmd(): string {
   return `${y}${m}${d}`;
 }
 
-async function fetchLeagueScoreboard(
-  league: { slug: string; name: string; country: string },
-  dateYmd: string,
-): Promise<RatibaMatch[]> {
-  const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.slug}/scoreboard?dates=${dateYmd}&limit=50`;
+const ratibaCache = new Map<string, { fetchedAt: number; matches: RatibaMatch[]; tanzaniaUpcoming: RatibaMatch[] }>();
+let tanzaniaStageCache: { fetchedAt: number; matches: RatibaMatch[] } | null = null;
+const RATIBA_CACHE_MS = 45_000;
+const TZ_STAGE_CACHE_MS = 5 * 60_000;
+
+async function fetchTanzaniaPremierLeagueSeason(): Promise<RatibaMatch[]> {
+  if (tanzaniaStageCache && Date.now() - tanzaniaStageCache.fetchedAt < TZ_STAGE_CACHE_MS) {
+    return tanzaniaStageCache.matches;
+  }
   try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'WashaTV/1.0' },
-      signal: AbortSignal.timeout(7000),
-    });
+    const res = await fetch(
+      'https://prod-public-api.livescore.com/v1/api/app/stage/soccer/tanzania/premier-league/3?MD=1',
+      { headers: LIVESCORE_HEADERS, signal: AbortSignal.timeout(9000) },
+    );
     if (!res.ok) return [];
     const data = (await res.json()) as Record<string, unknown>;
-    const leaguesArr = Array.isArray(data.leagues) ? (data.leagues as Array<Record<string, unknown>>) : [];
-    const leagueMeta = leaguesArr[0];
-    const leagueLogoArr = Array.isArray(leagueMeta?.logos)
-      ? (leagueMeta.logos as Array<Record<string, unknown>>)
-      : [];
-    const leagueLogo = String(leagueLogoArr[0]?.href ?? '');
-    const leagueName = String(leagueMeta?.name ?? league.name);
-    const events = Array.isArray(data.events) ? (data.events as Array<Record<string, unknown>>) : [];
-
+    const stages = Array.isArray(data.Stages) ? (data.Stages as Array<Record<string, unknown>>) : [];
+    const tzStage: ClassifiedStage = {
+      slug: 'tza.1',
+      leagueName: 'NBC Premier League (Tanzania)',
+      country: 'Tanzania',
+      region: 'tanzania',
+      priority: 0,
+    };
     const out: RatibaMatch[] = [];
-    for (const ev of events) {
-      const comps = Array.isArray(ev.competitions)
-        ? (ev.competitions as Array<Record<string, unknown>>)
-        : [];
-      const comp = comps[0];
-      if (!comp) continue;
-
-      const competitors = Array.isArray(comp.competitors)
-        ? (comp.competitors as Array<Record<string, unknown>>)
-        : [];
-      const home = competitors.find((c) => c.homeAway === 'home') ?? competitors[0];
-      const away = competitors.find((c) => c.homeAway === 'away') ?? competitors[1];
-      if (!home || !away) continue;
-
-      const homeTeamObj = (home.team as Record<string, unknown>) ?? {};
-      const awayTeamObj = (away.team as Record<string, unknown>) ?? {};
-      const statusObj = (ev.status as Record<string, unknown>) ?? (comp.status as Record<string, unknown>) ?? {};
-      const statusType = (statusObj.type as Record<string, unknown>) ?? {};
-      const state = String(statusType.state ?? 'pre').toLowerCase();
-      const status: 'live' | 'upcoming' | 'finished' =
-        state === 'in' ? 'live' : state === 'post' ? 'finished' : 'upcoming';
-      const shortDetail = String(statusType.shortDetail ?? statusType.detail ?? '');
-      const clock = String(statusObj.displayClock ?? shortDetail ?? '');
-      const venueObj = (comp.venue as Record<string, unknown>) ?? {};
-      const venueName = String(venueObj.fullName ?? '');
-
-      const detailsArr = Array.isArray(comp.details)
-        ? (comp.details as Array<Record<string, unknown>>)
-        : [];
-      const goalEvents: RatibaGoalEvent[] = [];
-      for (const det of detailsArr) {
-        const isScoring = Boolean(det.scoringPlay);
-        const isRed = Boolean(det.redCard);
-        if (!isScoring && !isRed) continue;
-        const athletes = Array.isArray(det.athletesInvolved)
-          ? (det.athletesInvolved as Array<Record<string, unknown>>)
-          : [];
-        const playerName = String(athletes[0]?.displayName ?? athletes[0]?.shortName ?? '').trim();
-        const clockObj = (det.clock as Record<string, unknown>) ?? {};
-        const teamObj = (det.team as Record<string, unknown>) ?? {};
-        goalEvents.push({
-          minute: String(clockObj.displayValue ?? ''),
-          player: playerName || (isRed ? 'Red Card' : 'Goal'),
-          teamId: String(teamObj.id ?? ''),
-          type: isRed
-            ? 'red_card'
-            : Boolean(det.ownGoal)
-              ? 'own_goal'
-              : Boolean(det.penaltyKick)
-                ? 'penalty'
-                : 'goal',
-        });
+    for (const st of stages) {
+      const events = Array.isArray(st.Events) ? (st.Events as Array<Record<string, unknown>>) : [];
+      for (const ev of events) {
+        const mapped = mapLiveScoreEvent(ev, tzStage, '');
+        if (mapped) out.push(mapped);
       }
+    }
+    if (out.length > 0) {
+      tanzaniaStageCache = { fetchedAt: Date.now(), matches: out };
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
-      out.push({
-        id: String(ev.id ?? `${league.slug}-${homeTeamObj.id}-${awayTeamObj.id}`),
-        leagueSlug: league.slug,
-        leagueName,
-        leagueLogo,
-        country: league.country,
-        startTimeIso: String(ev.date ?? ''),
-        status,
-        statusDetail: shortDetail,
-        clock: status === 'live' ? (shortDetail || clock) : shortDetail,
-        venue: venueName,
-        homeTeam: {
-          id: String(homeTeamObj.id ?? ''),
-          name: String(homeTeamObj.displayName ?? homeTeamObj.name ?? 'Home'),
-          shortName: String(homeTeamObj.shortDisplayName ?? homeTeamObj.abbreviation ?? homeTeamObj.name ?? 'HOM'),
-          logo: String(homeTeamObj.logo ?? ''),
-          score: status === 'upcoming' ? '' : String(home.score ?? '0'),
-        },
-        awayTeam: {
-          id: String(awayTeamObj.id ?? ''),
-          name: String(awayTeamObj.displayName ?? awayTeamObj.name ?? 'Away'),
-          shortName: String(awayTeamObj.shortDisplayName ?? awayTeamObj.abbreviation ?? awayTeamObj.name ?? 'AWY'),
-          logo: String(awayTeamObj.logo ?? ''),
-          score: status === 'upcoming' ? '' : String(away.score ?? '0'),
-        },
-        events: goalEvents,
-      });
+async function fetchLiveScoreDateMatches(dateYmd: string): Promise<Array<{ priority: number; match: RatibaMatch }>> {
+  try {
+    const res = await fetch(
+      `https://prod-public-api.livescore.com/v1/api/app/date/soccer/${dateYmd}/3?MD=1`,
+      { headers: LIVESCORE_HEADERS, signal: AbortSignal.timeout(9000) },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as Record<string, unknown>;
+    const stages = Array.isArray(data.Stages) ? (data.Stages as Array<Record<string, unknown>>) : [];
+    const out: Array<{ priority: number; match: RatibaMatch }> = [];
+
+    for (const st of stages) {
+      const classified = classifyLiveScoreStage(
+        String(st.Ccd ?? ''),
+        String(st.Snm ?? ''),
+        String(st.Cnm ?? ''),
+      );
+      if (!classified) continue;
+      const badgeRaw = String(st.badgeUrl ?? '').trim();
+      const leagueBadge = badgeRaw
+        ? (badgeRaw.startsWith('http') ? badgeRaw : `https://static.livescore.com/i2/fh/${badgeRaw}`)
+        : '';
+      const events = Array.isArray(st.Events) ? (st.Events as Array<Record<string, unknown>>) : [];
+      for (const ev of events) {
+        const mapped = mapLiveScoreEvent(ev, classified, leagueBadge);
+        if (mapped) {
+          out.push({ priority: classified.priority, match: mapped });
+        }
+      }
     }
     return out;
   } catch {
@@ -647,43 +795,69 @@ export function registerRadioRatibaRoutes(app: FastifyInstance) {
     };
   });
 
-  app.get<{ Querystring: { date?: string; league?: string } }>(
+  app.get<{ Querystring: { date?: string; league?: string; region?: string } }>(
     '/api/v1/public/ratiba',
     async (req, reply) => {
       const rawDate = String(req.query?.date ?? '').replace(/\D/g, '');
       const dateYmd = rawDate.length === 8 ? rawDate : formatTodayYmd();
+      const regionFilter = String(req.query?.region ?? 'all').trim().toLowerCase();
       const leagueFilter = String(req.query?.league ?? 'all').trim().toLowerCase();
-      const cacheKey = `${dateYmd}:${leagueFilter}`;
 
-      const cached = ratibaCache.get(cacheKey);
-      if (cached && Date.now() - cached.fetchedAt < RATIBA_CACHE_MS) {
-        reply.header('Cache-Control', 'public, max-age=30');
-        return { ok: true, date: dateYmd, matches: cached.matches };
+      let cached = ratibaCache.get(dateYmd);
+      if (!cached || Date.now() - cached.fetchedAt >= RATIBA_CACHE_MS) {
+        const [dateItems, tzAll] = await Promise.all([
+          fetchLiveScoreDateMatches(dateYmd),
+          fetchTanzaniaPremierLeagueSeason(),
+        ]);
+
+        const seenIds = new Set(dateItems.map((x) => x.match.id));
+        const datePrefix = `${dateYmd.slice(0, 4)}-${dateYmd.slice(4, 6)}-${dateYmd.slice(6, 8)}`;
+
+        // Merge any Tanzania NBC Premier League matches on this date
+        for (const m of tzAll) {
+          if (m.startTimeIso.startsWith(datePrefix) && !seenIds.has(m.id)) {
+            dateItems.push({ priority: 0, match: m });
+            seenIds.add(m.id);
+          }
+        }
+
+        const statusWeight = { live: 0, upcoming: 1, finished: 2 };
+        const sortedMatches = dateItems
+          .sort((a, b) => {
+            const sw = statusWeight[a.match.status] - statusWeight[b.match.status];
+            if (sw !== 0) return sw;
+            const pw = a.priority - b.priority;
+            if (pw !== 0) return pw;
+            return Date.parse(a.match.startTimeIso) - Date.parse(b.match.startTimeIso);
+          })
+          .map((x) => x.match);
+
+        // Next upcoming Tanzania Premier League fixtures (even during a brief league break)
+        const nowMs = Date.now() - 3 * 3600_000;
+        const tanzaniaUpcoming = tzAll
+          .filter((m) => m.status === 'live' || (m.status === 'upcoming' && Date.parse(m.startTimeIso) >= nowMs))
+          .sort((a, b) => Date.parse(a.startTimeIso) - Date.parse(b.startTimeIso))
+          .slice(0, 12);
+
+        // Only cache non-empty results so transient upstream glitches recover immediately.
+        if (sortedMatches.length > 0 || tanzaniaUpcoming.length > 0) {
+          cached = { fetchedAt: Date.now(), matches: sortedMatches, tanzaniaUpcoming };
+          ratibaCache.set(dateYmd, cached);
+          if (ratibaCache.size > 30) {
+            const oldestKey = ratibaCache.keys().next().value;
+            if (oldestKey) ratibaCache.delete(oldestKey);
+          }
+        } else {
+          cached = { fetchedAt: Date.now(), matches: [], tanzaniaUpcoming: [] };
+        }
       }
 
-      const targetLeagues =
-        leagueFilter === 'all' || !leagueFilter
-          ? RATIBA_LEAGUES
-          : RATIBA_LEAGUES.filter((l) => l.slug === leagueFilter);
-
-      const results = await Promise.all(
-        targetLeagues.map((l) => fetchLeagueScoreboard(l, dateYmd)),
-      );
-      const priorityMap = new Map(RATIBA_LEAGUES.map((l) => [l.slug, l.priority]));
-      const statusWeight = { live: 0, upcoming: 1, finished: 2 };
-
-      const matches = results.flat().sort((a, b) => {
-        const sw = statusWeight[a.status] - statusWeight[b.status];
-        if (sw !== 0) return sw;
-        const pw = (priorityMap.get(a.leagueSlug) ?? 99) - (priorityMap.get(b.leagueSlug) ?? 99);
-        if (pw !== 0) return pw;
-        return Date.parse(a.startTimeIso) - Date.parse(b.startTimeIso);
-      });
-
-      ratibaCache.set(cacheKey, { fetchedAt: Date.now(), matches });
-      if (ratibaCache.size > 40) {
-        const oldestKey = ratibaCache.keys().next().value;
-        if (oldestKey) ratibaCache.delete(oldestKey);
+      let matches = cached.matches;
+      if (regionFilter && regionFilter !== 'all') {
+        matches = matches.filter((m) => m.region === regionFilter);
+      }
+      if (leagueFilter && leagueFilter !== 'all') {
+        matches = matches.filter((m) => m.leagueSlug === leagueFilter);
       }
 
       reply.header('Cache-Control', 'public, max-age=30');
@@ -693,6 +867,7 @@ export function registerRadioRatibaRoutes(app: FastifyInstance) {
         liveCount: matches.filter((m) => m.status === 'live').length,
         upcomingCount: matches.filter((m) => m.status === 'upcoming').length,
         matches,
+        tanzaniaUpcoming: cached.tanzaniaUpcoming,
       };
     },
   );

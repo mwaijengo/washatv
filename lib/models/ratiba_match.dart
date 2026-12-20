@@ -72,6 +72,7 @@ class RatibaMatch {
     required this.leagueName,
     required this.leagueLogo,
     required this.country,
+    this.region = 'europe',
     required this.startTime,
     required this.status,
     required this.statusDetail,
@@ -87,6 +88,8 @@ class RatibaMatch {
   final String leagueName;
   final String leagueLogo;
   final String country;
+  /// `tanzania`, `caf`, or `europe`.
+  final String region;
   final DateTime? startTime;
   final RatibaMatchStatus status;
   final String statusDetail;
@@ -108,6 +111,14 @@ class RatibaMatch {
     return '$hh:$mm';
   }
 
+  String get localDateShort {
+    final dt = startTime?.toLocal();
+    if (dt == null) return '';
+    final d = dt.day.toString().padLeft(2, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    return '$d/$m';
+  }
+
   factory RatibaMatch.fromJson(Map<String, dynamic> j) {
     final rawStatus = (j['status'] ?? 'upcoming').toString().toLowerCase();
     final status = switch (rawStatus) {
@@ -115,13 +126,23 @@ class RatibaMatch {
       'finished' => RatibaMatchStatus.finished,
       _ => RatibaMatchStatus.upcoming,
     };
+    final slug = (j['leagueSlug'] ?? '').toString();
+    final rawRegion = (j['region'] ?? '').toString().trim().toLowerCase();
+    final region = rawRegion.isNotEmpty
+        ? rawRegion
+        : slug.startsWith('tza')
+            ? 'tanzania'
+            : slug.startsWith('caf')
+                ? 'caf'
+                : 'europe';
     final rawEvents = (j['events'] as List?) ?? const [];
     return RatibaMatch(
       id: (j['id'] ?? '').toString(),
-      leagueSlug: (j['leagueSlug'] ?? '').toString(),
+      leagueSlug: slug,
       leagueName: (j['leagueName'] ?? '').toString(),
       leagueLogo: (j['leagueLogo'] ?? '').toString(),
       country: (j['country'] ?? '').toString(),
+      region: region,
       startTime: DateTime.tryParse((j['startTimeIso'] ?? '').toString()),
       status: status,
       statusDetail: (j['statusDetail'] ?? '').toString(),
