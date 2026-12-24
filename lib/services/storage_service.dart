@@ -132,6 +132,7 @@ class StorageService {
   static const _pendingPayPhoneKey = 'washatvPendingPayPhone';
   static const _pendingPayNameKey = 'washatvPendingPayName';
   static const _pendingPayPlanKey = 'washatvPendingPayPlan';
+  static const _pendingPayOfferIdKey = 'washatvPendingPayOfferId';
 
   /// Okoa bando (data saver) — OFF until the viewer turns it on (it caps playback at 360p).
   Future<bool> getDataSaverEnabled() async {
@@ -149,23 +150,32 @@ class StorageService {
     required String phone,
     required String name,
     required String planKey,
+    String? offerId,
   }) async {
     final p = await SharedPreferences.getInstance();
     await p.setString(_pendingPayOrderKey, orderId);
     await p.setString(_pendingPayPhoneKey, phone);
     await p.setString(_pendingPayNameKey, name);
     await p.setString(_pendingPayPlanKey, planKey);
+    final trimmedOffer = offerId?.trim() ?? '';
+    if (trimmedOffer.isNotEmpty) {
+      await p.setString(_pendingPayOfferIdKey, trimmedOffer);
+    } else {
+      await p.remove(_pendingPayOfferIdKey);
+    }
   }
 
-  Future<({String orderId, String phone, String name, String planKey})?> loadPendingPayment() async {
+  Future<({String orderId, String phone, String name, String planKey, String? offerId})?> loadPendingPayment() async {
     final p = await SharedPreferences.getInstance();
     final orderId = p.getString(_pendingPayOrderKey)?.trim() ?? '';
     if (orderId.isEmpty) return null;
+    final rawOffer = p.getString(_pendingPayOfferIdKey)?.trim() ?? '';
     return (
       orderId: orderId,
       phone: p.getString(_pendingPayPhoneKey)?.trim() ?? '',
       name: p.getString(_pendingPayNameKey)?.trim() ?? '',
       planKey: p.getString(_pendingPayPlanKey)?.trim() ?? '',
+      offerId: rawOffer.isNotEmpty ? rawOffer : null,
     );
   }
 
@@ -175,5 +185,6 @@ class StorageService {
     await p.remove(_pendingPayPhoneKey);
     await p.remove(_pendingPayNameKey);
     await p.remove(_pendingPayPlanKey);
+    await p.remove(_pendingPayOfferIdKey);
   }
 }

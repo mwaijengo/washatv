@@ -135,18 +135,57 @@ async function applyPremiumWindow(
   return (prem.rows[0] as { premium_until: Date | null } | undefined)?.premium_until ?? null;
 }
 
-function readOfferOverrideFromMeta(meta: Record<string, unknown> | null | undefined): {
+export function readOfferOverrideFromMeta(meta: Record<string, unknown> | null | undefined): {
   offerId?: string;
   durationOverride?: { value: number; unit: string };
 } {
   if (!meta) return {};
   const offerId = typeof meta.offer_id === 'string' && meta.offer_id.trim() ? meta.offer_id.trim() : undefined;
   const val = Number(meta.offer_duration_value ?? 0);
-  const unit = String(meta.offer_duration_unit ?? '').trim().toLowerCase();
-  if (Number.isFinite(val) && val > 0 && ['hours', 'days', 'weeks'].includes(unit)) {
-    return { offerId, durationOverride: { value: val, unit } };
+  const rawUnit = String(meta.offer_duration_unit ?? '').trim().toLowerCase();
+  const unit =
+    rawUnit === 'hour' || rawUnit === 'hours' || rawUnit === 'masaa' || rawUnit === 'saa'
+      ? 'hours'
+      : rawUnit === 'week' || rawUnit === 'weeks' || rawUnit === 'wiki'
+        ? 'weeks'
+        : rawUnit === 'day' || rawUnit === 'days' || rawUnit === 'siku'
+          ? 'days'
+          : '';
+  if (Number.isFinite(val) && val > 0 && unit) {
+    return { offerId, durationOverride: { value: Math.trunc(val), unit } };
   }
   return { offerId };
+}
+
+/**
+ * Resolve exact offer duration for a paid offer transaction.
+ * Uses persisted transaction metadata first, falling back to the `offers` table when
+ * `offer_id` is present so an offer payment never falls back to a 30-day default plan.
+ */
+async function resolveOfferOverride(
+  client: PgClient,
+  primaryMeta: Record<string, unknown> | null | undefined,
+  fallbackMeta?: Record<string, unknown> | null | undefined,
+): Promise<{ offerId?: string; durationOverride?: { value: number; unit: string } }> {
+  const fromPrimary = readOfferOverrideFromMeta(primaryMeta);
+  const fromFallback = readOfferOverrideFromMeta(fallbackMeta);
+  const offerId = fromPrimary.offerId ?? fromFallback.offerId;
+  const durationOverride = fromPrimary.durationOverride ?? fromFallback.durationOverride;
+  if (durationOverride || !offerId) {
+    return { offerId, durationOverride };
+  }
+  const offerRes = await client.query(
+    `SELECT duration_value, duration_unit FROM offers WHERE id = $1 LIMIT 1`,
+    [offerId],
+  );
+  if (!offerRes.rowCount) return { offerId };
+  const row = offerRes.rows[0] as { duration_value: number; duration_unit: string };
+  const resolved = readOfferOverrideFromMeta({
+    offer_id: offerId,
+    offer_duration_value: row.duration_value,
+    offer_duration_unit: row.duration_unit,
+  });
+  return { offerId, durationOverride: resolved.durationOverride };
 }
 
 async function recordPaidOfferClaim(
@@ -291,11 +330,11 @@ export async function grantPremiumFromPayment(pool: DbPool, input: GrantPremiumI
         plan_key: string | null;
         metadata?: Record<string, unknown> | null;
       };
-      const offerMeta = readOfferOverrideFromMeta(claimedRow.metadata ?? input.metadata);
+      const offerMeta = await resolveOfferOverride(client, claimedRow.metadata, input.metadata);
       const until = await applyPremiumWindow(
         client,
         String(claimedRow.user_id),
-        planKey || claimedRow.plan_key || '',
+        claimedRow.plan_key || planKey || '',
         amount,
         offerMeta.durationOverride,
       );
@@ -352,11 +391,11 @@ export async function grantPremiumFromPayment(pool: DbPool, input: GrantPremiumI
       needsPremiumRepair(until) ||
       shouldReapplyCompletedPayment(until, paymentCompletedAt)
     ) {
-      const offerMeta = readOfferOverrideFromMeta(row.metadata ?? input.metadata);
+      const offerMeta = await resolveOfferOverride(client, row.metadata, input.metadata);
       const repairedUntil = await applyPremiumWindow(
         client,
         row.user_id,
-        planKey || row.plan_key || '',
+        row.plan_key || planKey || '',
         amount,
         offerMeta.durationOverride,
       );

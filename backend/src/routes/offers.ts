@@ -283,9 +283,10 @@ export function registerOfferRoutes(
       const intervalStr = durationToPgInterval(durationValue, durationUnit);
 
       // Extend active premium/admin window if already active, otherwise start from now().
+      // Update only admin_access_until (matching /admin/users/:id/grant-access) so we never
+      // leave subscription='premium' with NULL premium_until.
       const granted = await client.query(
         `UPDATE users SET
-           subscription = 'premium',
            admin_access_until = GREATEST(
              COALESCE(admin_access_until, now()),
              COALESCE(premium_until, now()),

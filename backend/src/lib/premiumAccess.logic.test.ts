@@ -3,6 +3,9 @@
  * Run: npx tsx src/lib/premiumAccess.logic.test.ts
  */
 import assert from 'node:assert/strict';
+import { normalizeAllPremiumWindows, normalizeUserPremiumWindows } from './premiumAccess.js';
+import { readOfferOverrideFromMeta } from './premiumPayment.js';
+import { durationToPgInterval, normalizeDurationUnit } from '../routes/offers.js';
 
 /** Mirrors resolvePlanKeyByAmount exact-then-near logic without a live DB. */
 function resolvePlanKeyByAmountLogic(
@@ -123,5 +126,58 @@ assert.equal(
   true,
   'stale until before payment completed_at must re-apply',
 );
+
+// Offer duration parsing & interval conversion — must grant exact offered duration, never 30 days.
+assert.equal(durationToPgInterval(2, 'days'), '2 days');
+assert.equal(durationToPgInterval(6, 'hours'), '6 hours');
+assert.equal(durationToPgInterval(1, 'weeks'), '7 days');
+assert.equal(durationToPgInterval(2, 'weeks'), '14 days');
+assert.equal(normalizeDurationUnit('siku'), 'days');
+assert.equal(normalizeDurationUnit('masaa'), 'hours');
+assert.equal(normalizeDurationUnit('wiki'), 'weeks');
+
+assert.deepEqual(
+  readOfferOverrideFromMeta({
+    offer_id: 'OFR-2DAY',
+    offer_duration_value: 2,
+    offer_duration_unit: 'days',
+  }),
+  { offerId: 'OFR-2DAY', durationOverride: { value: 2, unit: 'days' } },
+);
+assert.deepEqual(
+  readOfferOverrideFromMeta({
+    offer_id: 'OFR-6HR',
+    offer_duration_value: 6,
+    offer_duration_unit: 'hours',
+  }),
+  { offerId: 'OFR-6HR', durationOverride: { value: 6, unit: 'hours' } },
+);
+assert.deepEqual(
+  readOfferOverrideFromMeta({ offer_id: 'OFR-ONLY-ID' }),
+  { offerId: 'OFR-ONLY-ID' },
+);
+
+// Regression check: legacy premium_until normalization MUST exclude rows with admin_access_until
+// so a 2-day free offer / admin grant is never turned into a 30-day premium_until.
+const capturedSql: string[] = [];
+const fakePool = {
+  async query(sql: string) {
+    capturedSql.push(sql);
+    return { rowCount: 0, rows: [] };
+  },
+} as unknown as Parameters<typeof normalizeUserPremiumWindows>[0];
+
+await normalizeUserPremiumWindows(fakePool, 'USR-TEST');
+await normalizeAllPremiumWindows(fakePool);
+
+const materializeQueries = capturedSql.filter((q) => q.includes('SET premium_until ='));
+assert.equal(materializeQueries.length, 2, 'expected both single-user and batch normalize queries');
+for (const q of materializeQueries) {
+  assert.match(
+    q,
+    /admin_access_until\s+IS\s+NULL/i,
+    'legacy premium_until repair must skip rows with admin_access_until',
+  );
+}
 
 console.log('premiumAccess.logic.test.ts: all assertions passed');

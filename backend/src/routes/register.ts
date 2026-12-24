@@ -663,7 +663,7 @@ export async function registerRoutes(
       const check = await validateActiveOfferForCheckout(pool, offerId, deviceId);
       if (!check.ok) return reply.code(check.status).send({ error: check.error });
       amount = check.offer.offer_price;
-      resolvedPlanKey = check.offer.plan_key || resolvedPlanKey || 'offer';
+      resolvedPlanKey = check.offer.plan_key || 'offer';
       offerMeta = {
         offer_id: check.offer.id,
         offer_title: check.offer.title,
@@ -778,7 +778,7 @@ export async function registerRoutes(
           return reply.code(check.status).send({ error: check.error });
         }
         amount = check.offer.offer_price;
-        planKey = check.offer.plan_key || planKey || 'offer';
+        planKey = check.offer.plan_key || 'offer';
         offerMetadata = {
           offer_id: check.offer.id,
           offer_title: check.offer.title,
@@ -803,7 +803,8 @@ export async function registerRoutes(
 
       // Reuse an open pending order so "Jaribu tena" never fires a second STK/USSD charge
       // while money may already have been deducted on the first push.
-      if (!forceNew) {
+      // Never reuse a non-offer pending order when initiating an offer checkout.
+      if (!forceNew && !offerId) {
         const open = await findOpenSonicpesaOrderForDevice(pool, deviceId);
         if (open && (!open.phone || open.phone === localPhone) && (!open.planKey || open.planKey === planKey)) {
           const remote = await sonicpesaOrderStatus(env, open.orderId);
@@ -974,6 +975,7 @@ export async function registerRoutes(
       user_name?: string;
       phone?: string;
       plan_key?: string;
+      offer_id?: string;
       amount?: number;
     };
   }>(
@@ -1003,9 +1005,38 @@ export async function registerRoutes(
         // Recover orphan orders (DB persist failed after SonicPesa create_order).
         if (!txRow.rowCount) {
           let planKey = (body.plan_key ?? '').trim();
+          const offerId = (body.offer_id ?? '').trim();
           const phoneRaw = (body.phone ?? '').trim();
           const localPhone = toLocalTzPhone(phoneRaw) ?? phoneRaw;
           let amount = Number(body.amount ?? 0);
+          let recoveryOfferMeta: Record<string, unknown> = {};
+
+          if (offerId) {
+            const offerRow = await pool.query(
+              `SELECT id, title, plan_key, offer_price, duration_value, duration_unit
+               FROM offers WHERE id = $1 LIMIT 1`,
+              [offerId],
+            );
+            if (offerRow.rowCount) {
+              const o = offerRow.rows[0] as {
+                id: string;
+                title: string;
+                plan_key: string | null;
+                offer_price: number;
+                duration_value: number;
+                duration_unit: string;
+              };
+              const offerAmt = Math.round(Number(o.offer_price ?? 0));
+              if (offerAmt > 0) amount = offerAmt;
+              planKey = o.plan_key || 'offer';
+              recoveryOfferMeta = {
+                offer_id: o.id,
+                offer_title: o.title,
+                offer_duration_value: Math.max(1, Number(o.duration_value ?? 1)),
+                offer_duration_unit: String(o.duration_unit ?? 'days'),
+              };
+            }
+          }
 
           if (planKey && amount <= 0) {
             const planRow = await pool.query(
@@ -1047,7 +1078,7 @@ export async function registerRoutes(
                 planKey,
                 orderId,
                 method: mobileMoneyMethodLabel(detectTzMobileNetwork(localPhone)),
-                metadata: { source: 'sonicpesa-status-recovery' },
+                metadata: { source: 'sonicpesa-status-recovery', ...recoveryOfferMeta },
               }),
             );
           } catch (e) {
@@ -1082,7 +1113,7 @@ export async function registerRoutes(
         const grantPhone = (body.phone ?? tx.phone ?? '').trim();
         const localGrantPhone = toLocalTzPhone(grantPhone) ?? grantPhone;
         const payMethod = mobileMoneyMethodLabel(detectTzMobileNetwork(localGrantPhone));
-        const planKey = (body.plan_key ?? tx.plan_key ?? '').trim();
+        const planKey = (tx.plan_key || body.plan_key || '').trim();
 
         if (tx.status === 'completed') {
           try {
@@ -1096,7 +1127,10 @@ export async function registerRoutes(
                 planKey,
                 provider: 'sonicpesa',
                 providerRef: orderId,
-                metadata: { source: 'sonicpesa-status-completed-repair' },
+                metadata: {
+                  source: 'sonicpesa-status-completed-repair',
+                  ...(body.offer_id?.trim() ? { offer_id: body.offer_id.trim() } : {}),
+                },
               }),
             );
             if (granted.repaired || granted.newly_granted) await notifyClientsAfterPremiumGrant();
@@ -1166,7 +1200,11 @@ export async function registerRoutes(
                 planKey: planKey || tx.plan_key || '',
                 provider: 'sonicpesa',
                 providerRef: orderId,
-                metadata: { sonicpesa_status: paymentStatus, reference: remote.reference },
+                metadata: {
+                  sonicpesa_status: paymentStatus,
+                  reference: remote.reference,
+                  ...(body.offer_id?.trim() ? { offer_id: body.offer_id.trim() } : {}),
+                },
               }),
             );
             await notifyClientsAfterPremiumGrant();
@@ -2040,10 +2078,15 @@ export async function registerRoutes(
           }
         }
         // Never allow subscription='premium' with a NULL forever window — materialize 30 days
-        // unless the caller also provides premium_until / uses grant-access.
-        if (b.subscription === 'premium' && b.premium_until === undefined) {
+        // unless the caller also provides premium_until / admin_access_until.
+        if (
+          b.subscription === 'premium' &&
+          b.premium_until === undefined &&
+          b.admin_access_until === undefined
+        ) {
           sets.push(`premium_until = CASE
             WHEN premium_until IS NOT NULL AND premium_until > now() THEN premium_until
+            WHEN admin_access_until IS NOT NULL AND admin_access_until > now() THEN premium_until
             ELSE now() + interval '30 days'
           END`);
         }

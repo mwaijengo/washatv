@@ -23,6 +23,9 @@ export async function normalizeUserPremiumWindows(
 
   // Materialize a real expiry for legacy "premium forever" rows, preferring the
   // duration of their latest completed payment (platinum=90, gold=30, weekly=7).
+  // Never touch rows that already have an admin/offer grant window
+  // (admin_access_until IS NOT NULL), or a short offer (e.g. 2 days) gets
+  // overwritten with a 30-day premium_until.
   await pool.query(
     `UPDATE users u
      SET premium_until = now() + (
@@ -40,7 +43,8 @@ export async function normalizeUserPremiumWindows(
      )::interval
      WHERE u.id = $1
        AND u.subscription = 'premium'
-       AND u.premium_until IS NULL`,
+       AND u.premium_until IS NULL
+       AND u.admin_access_until IS NULL`,
     [id],
   );
 
@@ -90,7 +94,8 @@ export async function normalizeAllPremiumWindows(pool: DbPool): Promise<void> {
        ) || ' days'
      )::interval
      WHERE u.subscription = 'premium'
-       AND u.premium_until IS NULL`,
+       AND u.premium_until IS NULL
+       AND u.admin_access_until IS NULL`,
   );
 
   await pool.query(

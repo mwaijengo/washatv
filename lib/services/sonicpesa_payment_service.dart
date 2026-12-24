@@ -148,6 +148,7 @@ class SonicpesaPaymentService {
     String? userName,
     String? phone,
     String? planKey,
+    String? offerId,
     int? amount,
   }) async {
     final localPhone = phone != null && phone.isNotEmpty
@@ -163,6 +164,7 @@ class SonicpesaPaymentService {
             if (userName != null && userName.isNotEmpty) 'user_name': userName,
             if (localPhone != null && localPhone.isNotEmpty) 'phone': localPhone,
             if (planKey != null && planKey.isNotEmpty) 'plan_key': planKey,
+            if (offerId != null && offerId.trim().isNotEmpty) 'offer_id': offerId.trim(),
             if (amount != null && amount > 0) 'amount': amount,
           }),
         )

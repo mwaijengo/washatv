@@ -457,7 +457,9 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     // on a brief free profile read before reconcile finishes.
     final DateTime? nextEnd;
     if (profile.premiumActive && serverEnd != null) {
-      nextEnd = subService.mergeEndDates(subEnd, serverEnd);
+      nextEnd = inPaymentGrace
+          ? subService.mergeEndDates(subEnd, serverEnd)
+          : serverEnd;
       if (subService.isPremium(serverEnd)) {
         _paymentUnlockGraceUntil = null;
       }
@@ -787,7 +789,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       await api.syncViewer(deviceId: deviceId, name: trimmedName, phone: trimmedPhone);
     } catch (_) {}
 
-    final planKey = (offer.planKey?.isNotEmpty == true) ? offer.planKey! : selectedPlan.id;
+    final planKey = (offer.planKey?.isNotEmpty == true) ? offer.planKey! : 'offer';
 
     if (api.isLocalDevelopment) {
       setState(() {
@@ -848,6 +850,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
         phone: trimmedPhone,
         name: trimmedName,
         planKey: planKey,
+        offerId: offer.id,
       );
       if (!mounted) return;
       if (init.completed) {
@@ -866,7 +869,14 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
             ? init.message
             : PaymentConfig.paymentPromptFor(trimmedPhone);
       });
-      await _pollUntilDone(orderId: init.orderId, phone: trimmedPhone, name: trimmedName);
+      await _pollUntilDone(
+        orderId: init.orderId,
+        phone: trimmedPhone,
+        name: trimmedName,
+        planKey: planKey,
+        offerId: offer.id,
+        amount: offer.offerPrice.round(),
+      );
       if (mounted) setState(() { _payingOffer = null; _activeOffer = null; });
     } on SonicpesaPaymentException catch (e) {
       if (!mounted) return;
@@ -930,7 +940,9 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     // Resume an open order instead of starting a second charge ONLY IF allowNewCharge is false and phone/plan match.
     final pending = await storage.loadPendingPayment();
     if (pending != null && pending.orderId.isNotEmpty && !_paymentAllowNewCharge) {
-      if (pending.phone.isNotEmpty && pending.phone != trimmedPhone) {
+      if (pending.offerId != null) {
+        await storage.clearPendingPayment();
+      } else if (pending.phone.isNotEmpty && pending.phone != trimmedPhone) {
         await storage.clearPendingPayment();
       } else if (pending.planKey.isNotEmpty && pending.planKey != selectedPlan.id) {
         await storage.clearPendingPayment();
@@ -1119,6 +1131,8 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
           orderId: pending.orderId,
           phone: pending.phone.isNotEmpty ? pending.phone : phone,
           name: pending.name.isNotEmpty ? pending.name : name,
+          planKey: pending.planKey.isNotEmpty ? pending.planKey : null,
+          offerId: pending.offerId,
         );
         return;
       }
@@ -1233,6 +1247,9 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     required String orderId,
     required String phone,
     required String name,
+    String? planKey,
+    String? offerId,
+    int? amount,
   }) async {
     if (deviceId.isEmpty) return;
 
@@ -1247,13 +1264,22 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     });
 
     try {
+      final effectivePlanKey = (planKey != null && planKey.isNotEmpty) ? planKey : selectedPlan.id;
       await storage.savePendingPayment(
         orderId: orderId,
         phone: phone,
         name: name,
-        planKey: selectedPlan.id,
+        planKey: effectivePlanKey,
+        offerId: offerId,
       );
-      await _pollUntilDone(orderId: orderId, phone: phone, name: name);
+      await _pollUntilDone(
+        orderId: orderId,
+        phone: phone,
+        name: name,
+        planKey: effectivePlanKey,
+        offerId: offerId,
+        amount: amount,
+      );
     } on SonicpesaPaymentException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -1275,6 +1301,9 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     required String orderId,
     required String phone,
     required String name,
+    String? planKey,
+    String? offerId,
+    int? amount,
   }) async {
     const maxAttempts = 90;
     for (var i = 0; i < maxAttempts; i++) {
@@ -1286,6 +1315,9 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
         orderId: orderId,
         phone: phone,
         name: name,
+        planKey: planKey,
+        offerId: offerId,
+        amount: amount,
       );
       if (completed) return;
 
@@ -1323,16 +1355,30 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     required String orderId,
     required String phone,
     required String name,
+    String? planKey,
+    String? offerId,
+    int? amount,
   }) async {
     late final SonicpesaStatusResult status;
+    final effectiveOfferId = (offerId != null && offerId.trim().isNotEmpty)
+        ? offerId.trim()
+        : _payingOffer?.id;
+    final effectivePlanKey = (planKey != null && planKey.isNotEmpty)
+        ? planKey
+        : (_payingOffer != null
+            ? (_payingOffer!.planKey?.isNotEmpty == true ? _payingOffer!.planKey! : 'offer')
+            : selectedPlan.id);
+    final effectiveAmount = amount ??
+        (_payingOffer != null ? _payingOffer!.offerPrice.round() : _planPriceAmount(selectedPlan));
     try {
       status = await sonicPay.checkStatus(
         deviceId: deviceId,
         orderId: orderId,
         userName: name,
         phone: phone,
-        planKey: selectedPlan.id,
-        amount: _planPriceAmount(selectedPlan),
+        planKey: effectivePlanKey,
+        offerId: effectiveOfferId,
+        amount: effectiveAmount,
       );
     } on SonicpesaPaymentException catch (e) {
       final code = e.statusCode;
@@ -1450,6 +1496,9 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
         orderId: pending.orderId,
         phone: pending.phone,
         name: pending.name,
+        planKey: pending.planKey,
+        offerId: pending.offerId,
+        amount: pending.offerId != null ? null : _planPriceAmount(selectedPlan),
       );
       if (done) return;
       await Future.delayed(const Duration(seconds: 2));
@@ -1517,6 +1566,18 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
         orderId: existingOrder,
         phone: pending.phone.isNotEmpty == true ? pending.phone : phone,
         name: pending.name.isNotEmpty == true ? pending.name : name,
+        planKey: pending.planKey.isNotEmpty ? pending.planKey : null,
+        offerId: pending.offerId ?? _payingOffer?.id,
+        amount: _payingOffer?.offerPrice.round(),
+      );
+      return;
+    }
+
+    if (_payingOffer != null) {
+      await _activateOfferDiscountPayment(
+        offer: _payingOffer!,
+        phone: phone,
+        name: name,
       );
       return;
     }
