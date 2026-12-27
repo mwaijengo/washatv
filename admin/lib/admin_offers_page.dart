@@ -126,7 +126,7 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
       }
       widget.onToast(
         next
-            ? 'Ofa ipo hewani sasa! Watumiaji wataiona wakifungua app.'
+            ? 'Ofa ipo hewani sasa! Watumiaji wapya na wa bure pekee wataiona wakifungua app.'
             : 'Ofa imerudishwa kwenye rasimu.',
       );
       await _loadOffers(silent: true);
@@ -365,11 +365,48 @@ class _AdminOffersPageState extends State<AdminOffersPage> {
                         ),
                         const SizedBox(height: 2),
                         const Text(
-                          'Tengeneza ofa za bure au punguzo la bei zinazotokea kama popup kwa watumiaji.',
+                          'Tengeneza ofa za bure au punguzo la bei zinazotokea kama popup kwa watumiaji wapya na wa bure pekee.',
                           style: TextStyle(
                             fontSize: 12,
                             color: AdminColors.textSecondary,
                             height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AdminColors.accentPrimary.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: AdminColors.accentPrimary.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.verified_user_outlined,
+                                size: 13,
+                                color: AdminColors.accentPrimary,
+                              ),
+                              SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  'Watumiaji Wapya & Bure Pekee · Sio Premium',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: AdminColors.accentPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
@@ -1493,7 +1530,7 @@ class _ModernOfferComposerDialogState
                           ),
                         ),
                         const Text(
-                          'Popup ya kisasa itakayoonekana app ikifunguliwa',
+                          'Inaonekana kwa watumiaji wapya na wa bure pekee (sio Premium)',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: AdminColors.textSecondary,

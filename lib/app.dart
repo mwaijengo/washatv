@@ -124,6 +124,9 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
   int _imageCacheBust = 0;
   PromoOffer? _activeOffer;
   bool _offerPopupVisible = false;
+  /// Keeps the offer modal mounted for the post-claim "Hongera Sana!" celebration
+  /// even after claiming flips [premium] to true.
+  bool _offerClaimSuccessActive = false;
   final Set<String> _dismissedOfferIds = <String>{};
   PromoOffer? _payingOffer;
 
@@ -185,6 +188,10 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {});
       _schedulePremiumExpiryCheck();
+      // User just became free — immediately check if there is a live offer for them.
+      if (!premium) {
+        unawaited(_checkActiveOffer());
+      }
     });
   }
 
@@ -491,6 +498,10 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       selectedPlan = nextPlan;
       _premiumPlanLabel = label;
       _premiumAccessSource = profile.accessSource;
+      if (premium && !_offerClaimSuccessActive) {
+        _activeOffer = null;
+        _offerPopupVisible = false;
+      }
       if (!isGenericViewerName(profile.name)) {
         unawaited(storage.setName(userName));
       }
@@ -500,12 +511,17 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
       return;
     }
 
+    final willBePremium = subService.isPremium(nextEnd);
     setState(() {
       if (!isGenericViewerName(profile.name)) userName = nextName;
       subEnd = nextEnd;
       selectedPlan = nextPlan;
       _premiumPlanLabel = label;
       _premiumAccessSource = profile.accessSource;
+      if (willBePremium && !_offerClaimSuccessActive) {
+        _activeOffer = null;
+        _offerPopupVisible = false;
+      }
     });
 
     if (!isGenericViewerName(profile.name)) {
@@ -514,6 +530,9 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
     unawaited(storage.setSubscriptionEnd(nextEnd));
     if (wasPremium != premium) {
       unawaited(_syncPushTopics());
+      if (!premium) {
+        unawaited(_checkActiveOffer());
+      }
     }
     _schedulePremiumExpiryCheck();
   }
@@ -716,10 +735,30 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
   Future<void> _checkActiveOffer() async {
     if (bootLoading || _captureBlocked || appUpdate.updateRequired || maintenanceMode) return;
     if (deviceId.isEmpty) return;
+    // Offers are exclusively for free and new users — never show to active premium subscribers.
+    if (premium) {
+      if (!_offerClaimSuccessActive && (_offerPopupVisible || _activeOffer != null)) {
+        setState(() {
+          _activeOffer = null;
+          _offerPopupVisible = false;
+        });
+      }
+      return;
+    }
     final offer = await api.fetchActiveOffer(deviceId);
     if (!mounted) return;
+    // Re-check after network await in case premium activated while fetching.
+    if (premium) {
+      if (!_offerClaimSuccessActive && (_offerPopupVisible || _activeOffer != null)) {
+        setState(() {
+          _activeOffer = null;
+          _offerPopupVisible = false;
+        });
+      }
+      return;
+    }
     if (offer == null) {
-      if (_offerPopupVisible || _activeOffer != null) {
+      if (!_offerClaimSuccessActive && (_offerPopupVisible || _activeOffer != null)) {
         setState(() {
           _activeOffer = null;
           _offerPopupVisible = false;
@@ -751,7 +790,8 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
             subEnd = subService.mergeEndDates(subEnd, res.premiumUntil);
             _premiumPlanLabel = offer.title;
             _premiumAccessSource = 'admin';
-            _activeOffer = null;
+            // Keep the modal open on the "Hongera Sana!" success screen until dismissed.
+            _offerClaimSuccessActive = true;
           });
           _schedulePremiumExpiryCheck();
         }
@@ -1657,7 +1697,8 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
-                  if (!_offerPopupVisible &&
+                  if (!premium &&
+                      !_offerPopupVisible &&
                       _activeOffer != null &&
                       _activeOffer!.isActive &&
                       current == AppScreen.home &&
@@ -1720,6 +1761,7 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
                     ),
                   if (_offerPopupVisible &&
                       _activeOffer != null &&
+                      (!premium || _offerClaimSuccessActive) &&
                       current != AppScreen.player &&
                       !paymentOverlayOpen)
                     OfferPopupModal(
@@ -1731,7 +1773,13 @@ class _WashaAppState extends State<WashaApp> with WidgetsBindingObserver {
                         if (_activeOffer != null) {
                           _dismissedOfferIds.add(_activeOffer!.id);
                         }
-                        setState(() => _offerPopupVisible = false);
+                        setState(() {
+                          _offerPopupVisible = false;
+                          if (_offerClaimSuccessActive || premium) {
+                            _offerClaimSuccessActive = false;
+                            _activeOffer = null;
+                          }
+                        });
                       },
                     ),
                   if (paymentOverlayOpen)

@@ -1,6 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { nanoid } from 'nanoid';
 import type { DbPool } from '../db/pool.js';
+import {
+  checkDeviceOfferEligibility,
+  evaluateOfferAudience,
+  type OfferAudienceRow,
+} from '../lib/offerEligibility.js';
+import { normalizeUserPremiumWindows } from '../lib/premiumAccess.js';
 import type { SseHub } from '../lib/sseHub.js';
 import { bumpConfigVersion } from '../lib/version.js';
 
@@ -87,6 +93,7 @@ function serializeOffer(row: Record<string, unknown>) {
     is_expired: isExpired,
     is_exhausted: isExhausted,
     is_active: Boolean(row.published) && !isExpired && !isExhausted,
+    audience: 'free_and_new',
     created_at: row.created_at ? new Date(String(row.created_at)).toISOString() : null,
     updated_at: row.updated_at ? new Date(String(row.updated_at)).toISOString() : null,
   };
@@ -134,6 +141,10 @@ export async function validateActiveOfferForCheckout(
     return { ok: false, status: 400, error: 'Bei ya ofa si sahihi.' };
   }
   if (deviceId.trim()) {
+    const eligibility = await checkDeviceOfferEligibility(pool, deviceId);
+    if (!eligibility.eligible) {
+      return { ok: false, status: eligibility.status, error: eligibility.error };
+    }
     const prev = await pool.query(
       `SELECT status FROM offer_claims WHERE offer_id = $1 AND device_id = $2 LIMIT 1`,
       [id, deviceId.trim()],
@@ -172,11 +183,24 @@ export function registerOfferRoutes(
     }
   }
 
-  // ── Public: active offers for viewer popup ───────────────────────────────
+  // ── Public: active offers for viewer popup (free & new users only) ───────
   app.get<{ Querystring: { device_id?: string } }>(
     '/api/v1/public/offers/active',
     async (req, reply) => {
       const deviceId = String(req.query?.device_id ?? '').trim();
+      reply.header('Cache-Control', 'private, no-store');
+
+      const eligibility = await checkDeviceOfferEligibility(pool, deviceId);
+      if (!eligibility.eligible) {
+        return {
+          ok: true,
+          eligible: false,
+          reason: eligibility.reason,
+          offers: [],
+          activeOffer: null,
+        };
+      }
+
       const r = await pool.query(
         `SELECT o.*
          FROM offers o
@@ -197,9 +221,10 @@ export function registerOfferRoutes(
         [deviceId],
       );
       const offers = r.rows.map((row) => serializeOffer(row as Record<string, unknown>));
-      reply.header('Cache-Control', 'private, no-store');
       return {
         ok: true,
+        eligible: true,
+        audience: eligibility.audience,
         offers,
         activeOffer: offers.length > 0 ? offers[0] : null,
       };
@@ -219,9 +244,37 @@ export function registerOfferRoutes(
       return reply.code(400).send({ error: 'offer_id na device_id zinahitajika.' });
     }
 
+    // Normalize any legacy/expired premium window before taking the row lock.
+    const preUser = await pool.query(
+      `SELECT id FROM users WHERE device_id = $1 LIMIT 1`,
+      [deviceId],
+    );
+    if (preUser.rowCount) {
+      await normalizeUserPremiumWindows(pool, String((preUser.rows[0] as { id: string }).id));
+    }
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+
+      const existingUserRes = await client.query(
+        `SELECT id, status, subscription, premium_until, admin_access_until
+         FROM users
+         WHERE device_id = $1
+         FOR UPDATE`,
+        [deviceId],
+      );
+      const existingUser = existingUserRes.rowCount
+        ? (existingUserRes.rows[0] as OfferAudienceRow)
+        : null;
+      const eligibility = evaluateOfferAudience(existingUser);
+      if (!eligibility.eligible) {
+        await client.query('ROLLBACK');
+        return reply.code(eligibility.status).send({
+          error: eligibility.error,
+          reason: eligibility.reason,
+        });
+      }
 
       const offerRes = await client.query(
         `SELECT * FROM offers WHERE id = $1 FOR UPDATE`,
