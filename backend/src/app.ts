@@ -8,9 +8,6 @@ import { SseHub } from './lib/sseHub.js';
 import { registerRoutes } from './routes/register.js';
 
 export async function buildApp(env: Env) {
-  const pool = createPool(env.DATABASE_URL);
-  const sse = new SseHub();
-
   const app = Fastify({
     logger: {
       level: env.LOG_LEVEL,
@@ -20,6 +17,13 @@ export async function buildApp(env: Env) {
     bodyLimit: 256 * 1024,
     routerOptions: { maxParamLength: 2048 },
   });
+
+  const pool = createPool(env.DATABASE_URL, {
+    onError: (err) => {
+      app.log.warn({ err }, 'pg pool idle client error');
+    },
+  });
+  const sse = new SseHub();
 
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff');

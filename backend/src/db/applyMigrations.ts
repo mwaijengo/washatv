@@ -7,7 +7,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** Apply SQL files from `backend/migrations` once each (tracked in schema_migrations). */
 export async function applyMigrations(databaseUrl: string): Promise<void> {
-  const pool = new pg.Pool({ connectionString: databaseUrl });
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    connectionTimeoutMillis: 10_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+  });
+  pool.on('error', (err) => {
+    console.error('[migrations] idle pg client error:', err.message);
+  });
   const client = await pool.connect();
   try {
     await client.query(`
